@@ -23,6 +23,7 @@ import {
   fileNameFor,
   MAX_CELL_FILE_BYTES,
 } from '../../services/cell-file';
+import type { ResultsPosition } from '../../shared/results-look';
 import {
   LOAD_ALL_WARNING_ROWS,
   MAX_CLIPBOARD_CHARS,
@@ -88,8 +89,8 @@ export interface ResultsPanelDeps {
 }
 
 /**
- * One panel per SQL document, beside the editor. It is created on the first run
- * and reused afterwards; closing it is harmless, the next run opens it again.
+ * One panel per SQL document, beside the editor or below it (V16.2). It is created on
+ * the first run and reused afterwards; closing it is harmless, the next run opens it again.
  */
 export class ResultsPanel implements vscode.Disposable {
   static readonly viewType = 'datanest.results';
@@ -104,16 +105,90 @@ export class ResultsPanel implements vscode.Disposable {
   private activeId: string | undefined;
   private disposed = false;
 
-  /** Shows the results of a document, creating the panel when needed. */
-  static show(deps: ResultsPanelDeps, documentUri: string): ResultsPanel {
+  /** Panels being placed under their editor, so two quick runs split the editor once. */
+  private static readonly placing = new Map<string, Promise<ResultsPanel>>();
+
+  /**
+   * Shows the results of a document, creating the panel when needed: beside the editor,
+   * or in a given column.
+   */
+  static show(
+    deps: ResultsPanelDeps,
+    documentUri: string,
+    column: vscode.ViewColumn = vscode.ViewColumn.Beside,
+  ): ResultsPanel {
     const existing = ResultsPanel.open.get(documentUri);
     if (existing && !existing.disposed) {
       existing.reveal();
       existing.update();
       return existing;
     }
-    const panel = new ResultsPanel(deps, documentUri);
+    const panel = new ResultsPanel(deps, documentUri, column);
     ResultsPanel.open.set(documentUri, panel);
+    return panel;
+  }
+
+  /**
+   * Shows the results of a document where the setting asks (V16.2). "Below" puts a new
+   * panel in the editor group under the document's editor, as "beside" does to the right:
+   * the group there is reused, or one is split off. Without a visible editor (a table
+   * page) the panel goes beside. The keyboard ends where it was.
+   */
+  static async place(
+    deps: ResultsPanelDeps,
+    documentUri: string,
+    position: ResultsPosition,
+  ): Promise<ResultsPanel> {
+    const pending = ResultsPanel.placing.get(documentUri);
+    if (pending !== undefined) {
+      await pending;
+      return ResultsPanel.show(deps, documentUri);
+    }
+    const editor =
+      position === 'below' && ResultsPanel.find(documentUri) === undefined
+        ? vscode.window.visibleTextEditors.find(
+            (shown) => shown.document.uri.toString() === documentUri,
+          )
+        : undefined;
+    if (editor === undefined) {
+      return ResultsPanel.show(deps, documentUri);
+    }
+    const placed = ResultsPanel.placeBelow(deps, documentUri, editor);
+    ResultsPanel.placing.set(documentUri, placed);
+    try {
+      return await placed;
+    } finally {
+      ResultsPanel.placing.delete(documentUri);
+    }
+  }
+
+  private static async placeBelow(
+    deps: ResultsPanelDeps,
+    documentUri: string,
+    editor: vscode.TextEditor,
+  ): Promise<ResultsPanel> {
+    const focused = vscode.window.activeTextEditor;
+    const groups = vscode.window.tabGroups;
+    if (groups.activeTabGroup.viewColumn !== editor.viewColumn) {
+      await vscode.window.showTextDocument(editor.document, {
+        ...(editor.viewColumn === undefined ? {} : { viewColumn: editor.viewColumn }),
+        preserveFocus: false,
+      });
+    }
+    const from = groups.activeTabGroup.viewColumn;
+    await vscode.commands.executeCommand('workbench.action.focusBelowGroupWithoutWrap');
+    if (groups.activeTabGroup.viewColumn === from) {
+      await vscode.commands.executeCommand('workbench.action.newGroupBelow');
+    }
+    // The group under the editor is the active one now, whichever number it got.
+    const panel = ResultsPanel.show(deps, documentUri, vscode.ViewColumn.Active);
+    const back = focused ?? editor;
+    if (back.viewColumn !== undefined) {
+      await vscode.window.showTextDocument(back.document, {
+        viewColumn: back.viewColumn,
+        preserveFocus: false,
+      });
+    }
     return panel;
   }
 
@@ -130,7 +205,7 @@ export class ResultsPanel implements vscode.Disposable {
     ResultsPanel.open.clear();
   }
 
-  private constructor(deps: ResultsPanelDeps, documentUri: string) {
+  private constructor(deps: ResultsPanelDeps, documentUri: string, column: vscode.ViewColumn) {
     this.deps = deps;
     this.documentUri = documentUri;
     const log = deps.logger.child('results');
@@ -138,7 +213,7 @@ export class ResultsPanel implements vscode.Disposable {
       viewType: ResultsPanel.viewType,
       title: vscode.l10n.t('Results'),
       app: 'result-grid',
-      column: vscode.ViewColumn.Beside,
+      column,
       // Results appear next to the query; the cursor stays in the editor.
       preserveFocus: true,
     });

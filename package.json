@@ -2942,6 +2942,20 @@
           "markdownDescription": "%configuration.results.maxColumnWidth.description%",
           "scope": "window"
         },
+        "datanest.results.position": {
+          "type": "string",
+          "enum": [
+            "beside",
+            "below"
+          ],
+          "default": "beside",
+          "enumDescriptions": [
+            "%configuration.results.position.beside%",
+            "%configuration.results.position.below%"
+          ],
+          "markdownDescription": "%configuration.results.position.description%",
+          "scope": "window"
+        },
         "datanest.results.restore": {
           "type": "boolean",
           "default": true,

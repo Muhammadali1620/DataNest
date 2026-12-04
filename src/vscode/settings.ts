@@ -5,7 +5,12 @@ import { isQueryVariablesMode, type QueryVariablesMode } from '../services/query
 import { DEFAULT_FORMAT_STYLE, type FormatStyle } from '../services/sql-format';
 import { CONFIG_KEYS, CONFIG_SECTION } from './command-ids';
 import { isTransactionMode, type TransactionMode } from './editor/transaction-modes';
-import { lookFromSettings, type ResultsLook } from '../shared/results-look';
+import {
+  lookFromSettings,
+  positionFromSettings,
+  type ResultsLook,
+  type ResultsPosition,
+} from '../shared/results-look';
 import type { TreeSettings } from './tree/tree-model';
 import type { KeyBrowserSettings } from '../services/redis/key-browser';
 import { DEFAULT_KEYS_PER_LOAD, type EtcdBrowserSettings } from '../services/etcd/key-browser';
@@ -269,5 +274,12 @@ export function readResultsLook(): ResultsLook {
   return lookFromSettings(
     config.get<string>(CONFIG_KEYS.resultsRowHeight, 'normal'),
     config.get<number>(CONFIG_KEYS.resultsMaxColumnWidth),
+  );
+}
+
+/** Where a SQL editor's results panel opens (V16.2). */
+export function readResultsPosition(): ResultsPosition {
+  return positionFromSettings(
+    vscode.workspace.getConfiguration(CONFIG_SECTION).get<string>(CONFIG_KEYS.resultsPosition),
   );
 }

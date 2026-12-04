@@ -2,7 +2,9 @@ import { describe, expect, it } from 'vitest';
 import {
   connectionsFromEnv,
   isEnvFileName,
+  isSailProject,
   parseDotenv,
+  runsInsideContainer,
   sameTarget,
 } from '../../../src/services/env-import';
 
@@ -462,5 +464,224 @@ describe('Elasticsearch in .env files (V7.8)', () => {
       parseDotenv(['SEARCH_HOST=s', 'SEARCH_PORT=9200'].join('\n')),
     );
     expect(byPort?.input).toMatchObject({ driver: 'elasticsearch', port: 9200 });
+  });
+});
+
+describe('Laravel Sail in .env files (V16.1)', () => {
+  // What `sail:install --with=mysql,redis,mongodb` leaves in a fresh Laravel .env.
+  const SAIL_ENV = [
+    'DB_CONNECTION=mysql',
+    'DB_HOST=mysql',
+    'DB_PORT=3306',
+    'DB_DATABASE=laravel',
+    'DB_USERNAME=sail',
+    'DB_PASSWORD=password',
+    'REDIS_CLIENT=phpredis',
+    'REDIS_HOST=redis',
+    'REDIS_PASSWORD=null',
+    'REDIS_PORT=6379',
+    'MONGODB_URI=mongodb://mongodb:27017',
+  ];
+  const sail = (lines: readonly string[]) =>
+    connectionsFromEnv(parseDotenv(lines.join('\n')), { sail: true });
+  const byDriver = (lines: readonly string[], driver: string) =>
+    sail(lines).find((candidate) => candidate.input.driver === driver);
+
+  it('reaches every Sail service on the forwarded ports from the host', () => {
+    const found = sail([
+      ...SAIL_ENV,
+      'FORWARD_DB_PORT=3307',
+      'FORWARD_REDIS_PORT=6380',
+      'FORWARD_MONGODB_PORT=27018',
+    ]);
+    expect(found.map((candidate) => candidate.input)).toEqual([
+      { name: 'mongodb', driver: 'mongodb', host: '127.0.0.1', port: 27_018 },
+      {
+        name: 'laravel',
+        driver: 'mysql',
+        host: '127.0.0.1',
+        port: 3307,
+        user: 'sail',
+        database: 'laravel',
+      },
+      { name: 'redis', driver: 'redis', host: '127.0.0.1', port: 6380 },
+    ]);
+    expect(found.map((candidate) => candidate.source)).toEqual([
+      'MONGODB_URI, FORWARD_MONGODB_PORT (Laravel Sail)',
+      'DB_*, FORWARD_DB_PORT (Laravel Sail)',
+      'REDIS_*, FORWARD_REDIS_PORT (Laravel Sail)',
+    ]);
+    expect(found[1]?.password).toBe('password');
+    expect(found[2]?.password).toBeUndefined();
+  });
+
+  it('falls back to the port of the .env when nothing is forwarded', () => {
+    const found = sail(SAIL_ENV);
+    expect(found.map((candidate) => [candidate.input.host, candidate.input.port])).toEqual([
+      ['127.0.0.1', 27_017],
+      ['127.0.0.1', 3306],
+      ['127.0.0.1', 6379],
+    ]);
+    expect(found[1]?.source).toBe('DB_* (Laravel Sail)');
+  });
+
+  it('leaves the port to the driver when the .env names none', () => {
+    const mysql = byDriver(['DB_CONNECTION=mysql', 'DB_HOST=mysql'], 'mysql');
+    expect(mysql?.input.host).toBe('127.0.0.1');
+    expect(mysql?.input).not.toHaveProperty('port');
+  });
+
+  it('takes FORWARD_DB_PORT for PostgreSQL and MariaDB too', () => {
+    const pgsql = byDriver(
+      ['DB_CONNECTION=pgsql', 'DB_HOST=pgsql', 'DB_PORT=5432', 'FORWARD_DB_PORT=5433'],
+      'postgres',
+    );
+    expect(pgsql?.input).toMatchObject({ host: '127.0.0.1', port: 5433 });
+    const mariadb = byDriver(
+      ['DB_CONNECTION=mariadb', 'DB_HOST=mariadb', 'DB_PORT=3306', 'FORWARD_DB_PORT=3308'],
+      'mysql',
+    );
+    expect(mariadb?.input).toMatchObject({ host: '127.0.0.1', port: 3308 });
+  });
+
+  it("reads Valkey's own forwarded port, not Redis's", () => {
+    const lines = ['REDIS_HOST=valkey', 'REDIS_PORT=6379', 'FORWARD_REDIS_PORT=6390'];
+    const forwarded = byDriver([...lines, 'FORWARD_VALKEY_PORT=6381'], 'redis');
+    expect(forwarded?.input).toMatchObject({ name: 'valkey', host: '127.0.0.1', port: 6381 });
+    expect(forwarded?.source).toBe('REDIS_*, FORWARD_VALKEY_PORT (Laravel Sail)');
+    // Without FORWARD_VALKEY_PORT, Sail publishes Valkey on 6379 whatever Redis says.
+    expect(byDriver(lines, 'redis')?.input).toMatchObject({ host: '127.0.0.1', port: 6379 });
+  });
+
+  it('reads the service name without case and a forwarded port bound to an address', () => {
+    expect(
+      byDriver(['DB_HOST=MySQL', 'DB_PORT=3306', 'FORWARD_DB_PORT=127.0.0.2:3310'], 'mysql')?.input,
+    ).toMatchObject({ host: '127.0.0.2', port: 3310 });
+    expect(
+      byDriver(['DB_HOST=mysql', 'DB_PORT=3306', 'FORWARD_DB_PORT=0.0.0.0:3311'], 'mysql')?.input,
+    ).toMatchObject({ host: '127.0.0.1', port: 3311 });
+    expect(
+      byDriver(['DB_HOST=mysql', 'DB_PORT=3306', 'FORWARD_DB_PORT= 3312 '], 'mysql')?.input,
+    ).toMatchObject({ port: 3312 });
+  });
+
+  it('expands a forwarded port written with a default', () => {
+    expect(
+      byDriver(['DB_HOST=mysql', 'DB_PORT=3306', 'FORWARD_DB_PORT=${MY_PORT:-3320}'], 'mysql')
+        ?.input.port,
+    ).toBe(3320);
+  });
+
+  it('ignores a forwarded port that is not one and keeps the .env port', () => {
+    for (const bad of ['', 'abc', '0', '65536', '99999', '3307:3306', '[::1]:3307', '-1']) {
+      const mysql = byDriver(['DB_HOST=mysql', 'DB_PORT=3306', `FORWARD_DB_PORT=${bad}`], 'mysql');
+      expect(mysql?.input, bad).toMatchObject({ host: '127.0.0.1', port: 3306 });
+      expect(mysql?.source, bad).toBe('DB_* (Laravel Sail)');
+    }
+  });
+
+  it('keeps connections that do not go to a Sail service as they are', () => {
+    const found = sail([
+      'DB_CONNECTION=mysql',
+      'DB_HOST=127.0.0.1',
+      'DB_PORT=3306',
+      'FORWARD_DB_PORT=3307',
+      'REDIS_HOST=cache.example.com',
+      'REDIS_PORT=6379',
+      'FORWARD_REDIS_PORT=6380',
+    ]);
+    expect(found.map((candidate) => [candidate.input.host, candidate.input.port])).toEqual([
+      ['127.0.0.1', 3306],
+      ['cache.example.com', 6379],
+    ]);
+    expect(found.map((candidate) => candidate.source)).toEqual(['DB_*', 'REDIS_*']);
+  });
+
+  it('keeps Mongo seed lists and SRV records, which name several hosts', () => {
+    const found = sail([
+      'MONGODB_URI=mongodb://mongodb:27017,mongodb2:27017/app?replicaSet=rs0',
+      'MONGO_URL=mongodb+srv://mongodb/app',
+      'FORWARD_MONGODB_PORT=27018',
+    ]);
+    expect(found.map((candidate) => candidate.input.host)).toEqual(['mongodb', 'mongodb']);
+  });
+
+  it('lists a place once when the URL and the variables both name the Sail service', () => {
+    const found = sail([
+      'DB_URL=mysql://sail:password@mysql:3306/laravel',
+      'DB_CONNECTION=mysql',
+      'DB_HOST=mysql',
+      'DB_PORT=3306',
+      'DB_DATABASE=laravel',
+      'DB_USERNAME=sail',
+      'FORWARD_DB_PORT=3307',
+    ]);
+    expect(found).toHaveLength(1);
+    expect(found[0]?.input).toMatchObject({ host: '127.0.0.1', port: 3307 });
+  });
+
+  it('changes nothing without the Sail option, as inside Docker', () => {
+    const found = connectionsFromEnv(parseDotenv([...SAIL_ENV, 'FORWARD_DB_PORT=3307'].join('\n')));
+    expect(found.map((candidate) => [candidate.input.host, candidate.input.port])).toEqual([
+      ['mongodb', 27_017],
+      ['mysql', 3306],
+      ['redis', 6379],
+    ]);
+    expect(
+      connectionsFromEnv(parseDotenv('DB_HOST=mysql\nDB_PORT=3306'), { sail: false })[0]?.input
+        .host,
+    ).toBe('mysql');
+  });
+});
+
+describe('isSailProject', () => {
+  it('knows Sail by a forwarded port of one of its databases', () => {
+    for (const key of [
+      'FORWARD_DB_PORT',
+      'FORWARD_REDIS_PORT',
+      'FORWARD_VALKEY_PORT',
+      'FORWARD_MONGODB_PORT',
+      'forward_db_port',
+    ]) {
+      expect(isSailProject(parseDotenv(`${key}=3307`)), key).toBe(true);
+    }
+  });
+
+  it('knows Sail by its compose file, published or not', () => {
+    const vars = parseDotenv('DB_HOST=mysql');
+    expect(
+      isSailProject(vars, [
+        'services:\n  laravel.test:\n    build:\n      context: ./vendor/laravel/sail/runtimes/8.4',
+      ]),
+    ).toBe(true);
+    expect(isSailProject(vars, ['services:\n  laravel.test:\n    image: sail-8.4/app'])).toBe(true);
+    expect(isSailProject(vars, ['', 'image: sail-8.3/app'])).toBe(true);
+  });
+
+  it('does not take other Docker projects or other forwarded ports for Sail', () => {
+    const vars = parseDotenv(['DB_HOST=mysql', 'FORWARD_APP_PORT=8080', 'APP_PORT=80'].join('\n'));
+    expect(isSailProject(vars)).toBe(false);
+    expect(isSailProject(vars, [])).toBe(false);
+    expect(
+      isSailProject(vars, [
+        'services:\n  mysql:\n    image: mysql:8.4\n  app:\n    image: sail-app',
+      ]),
+    ).toBe(false);
+    expect(isSailProject(new Map())).toBe(false);
+  });
+});
+
+describe('runsInsideContainer', () => {
+  it("is true in a dev container, an attached container and Sail's app container", () => {
+    expect(runsInsideContainer('dev-container', {})).toBe(true);
+    expect(runsInsideContainer('attached-container', {})).toBe(true);
+    expect(runsInsideContainer(undefined, { LARAVEL_SAIL: '1' })).toBe(true);
+  });
+
+  it('is false on the host, over SSH and in WSL', () => {
+    expect(runsInsideContainer(undefined, {})).toBe(false);
+    expect(runsInsideContainer('ssh-remote', {})).toBe(false);
+    expect(runsInsideContainer('wsl', { LARAVEL_SAIL: '0' })).toBe(false);
+    expect(runsInsideContainer(undefined, { LARAVEL_SAIL: '' })).toBe(false);
   });
 });

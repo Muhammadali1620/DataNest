@@ -10,6 +10,8 @@ import {
   lookFromSettings,
   MAX_COLUMN_LIMIT,
   MIN_COLUMN_LIMIT,
+  positionFromSettings,
+  RESULTS_POSITIONS,
   ROW_DENSITIES,
 } from '../../../src/shared/results-look';
 import { CONFIG_KEYS, CONFIG_SECTION } from '../../../src/vscode/command-ids';
@@ -74,6 +76,43 @@ describe('result grid settings', () => {
       ...(rowHeight?.enumDescriptions ?? []),
     ].map((text) => (text ?? '').replaceAll('%', ''));
     expect(keys).toHaveLength(5);
+    for (const file of ['package.nls.json', 'package.nls.ru.json']) {
+      const texts = json(file) as Record<string, string>;
+      for (const key of keys) {
+        expect(texts[key], `${file}: ${key}`).toBeTruthy();
+      }
+    }
+  });
+});
+
+const position = properties[`${CONFIG_SECTION}.${CONFIG_KEYS.resultsPosition}`];
+
+describe('results position setting (V16.2)', () => {
+  it('declares exactly the positions the code knows, beside by default', () => {
+    expect(position?.type).toBe('string');
+    expect(position?.enum).toEqual([...RESULTS_POSITIONS]);
+    expect(position?.enumDescriptions).toHaveLength(RESULTS_POSITIONS.length);
+    expect(position?.default).toBe('beside');
+    expect(positionFromSettings(position?.default)).toBe('beside');
+  });
+
+  it('reads every value the manifest allows as itself', () => {
+    for (const value of position?.enum ?? []) {
+      expect(positionFromSettings(value)).toBe(value);
+    }
+  });
+
+  it('falls back to beside for a missing or wrong value', () => {
+    for (const value of [undefined, null, '', 'Below', 'bottom', 'right', 1, true, {}, ['below']]) {
+      expect(positionFromSettings(value), JSON.stringify(value)).toBe('beside');
+    }
+  });
+
+  it('has an English and a Russian text for the setting and each choice', () => {
+    const keys = [position?.markdownDescription, ...(position?.enumDescriptions ?? [])].map(
+      (text) => (text ?? '').replaceAll('%', ''),
+    );
+    expect(keys).toHaveLength(3);
     for (const file of ['package.nls.json', 'package.nls.ru.json']) {
       const texts = json(file) as Record<string, string>;
       for (const key of keys) {

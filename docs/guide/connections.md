@@ -33,7 +33,12 @@ you never use cost nothing.
   `oracle:thin:@…` one) into the field at the top of the form, or run
   **Add Connection from URL…**.
 - **From `.env` files**: **Import Connections from .env…** finds `DATABASE_URL`-style
-  variables in the workspace and offers each as a connection.
+  variables in the workspace and offers each as a connection. In a Laravel Sail project
+  (a `FORWARD_*_PORT` variable, or Sail's compose file next to the `.env`), connections to
+  Sail's `mysql`, `mariadb`, `pgsql`, `redis`, `valkey` and `mongodb` services go to
+  `127.0.0.1` on the port Docker publishes: `FORWARD_DB_PORT`, `FORWARD_REDIS_PORT`,
+  `FORWARD_VALKEY_PORT` or `FORWARD_MONGODB_PORT` when set, else the port in the `.env`.
+  In a dev container, where the service names resolve, the `.env` is taken as it is.
 - **From a SQLite file**: right-click a `.db`, `.sqlite`, `.sqlite3` or `.db3` file in the
   Explorer and pick **Open SQLite Database…** (or run it from the Command Palette and pick
   the file). The file's connection is made if there is none yet, connected and shown.

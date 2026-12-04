@@ -3,6 +3,13 @@
 All notable changes to this project are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versions follow [SemVer](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+
+- Import Connections from .env understands Laravel Sail: in a Sail project, connections to the `mysql`, `mariadb`, `pgsql`, `redis`, `valkey` and `mongodb` services go to `127.0.0.1` on the port Docker publishes (`FORWARD_DB_PORT`, `FORWARD_REDIS_PORT`, `FORWARD_VALKEY_PORT`, `FORWARD_MONGODB_PORT`, else the port in the `.env`). Inside a dev container the `.env` is taken as it is ([#1](https://github.com/Muhammadali1620/DataNest/issues/1)).
+- The `datanest.results.position` setting opens the results of a SQL editor below it instead of beside it, in the editor group already there or a new one ([#2](https://github.com/Muhammadali1620/DataNest/issues/2)).
+
 ## [2.2.0] - 2026-11-03
 
 ### Added

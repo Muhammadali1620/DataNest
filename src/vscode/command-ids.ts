@@ -353,6 +353,8 @@ export const CONFIG_KEYS = {
   /** How roomy the result grid is by default (V13.3): row height and widest own column width. */
   resultsRowHeight: 'results.rowHeight',
   resultsMaxColumnWidth: 'results.maxColumnWidth',
+  /** A SQL editor's results open beside it or below it (V16.2). */
+  resultsPosition: 'results.position',
   /** Result tabs of saved SQL files come back after a restart, and whether they run again (V13.12). */
   resultsRestore: 'results.restore',
   resultsRestoreRun: 'results.restoreRun',

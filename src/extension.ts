@@ -59,7 +59,7 @@ import { SqlFormattingProvider } from './vscode/editor/formatting';
 import { DDL_SCHEME, SqlNavigation } from './vscode/editor/navigation';
 import { ErrorDiagnostics } from './vscode/editor/error-diagnostics';
 import { createBundleFormatterLoader } from './services/sql-format';
-import { ResultsPanel } from './vscode/panels/results-panel';
+import { ResultsPanel, type ResultsPanelDeps } from './vscode/panels/results-panel';
 import { RunStatus } from './vscode/editor/run-status';
 import { TransactionModes } from './vscode/editor/transaction-modes';
 import { TransactionStatus } from './vscode/editor/transaction-status';
@@ -78,6 +78,7 @@ import {
   readServersMaxOpenBytes,
   readServersShowHidden,
   readAiEnabled,
+  readResultsPosition,
   readResultsRestore,
   readResultsRestoreRun,
   readRowLimit,
@@ -288,8 +289,9 @@ export async function activate(context: vscode.ExtensionContext): Promise<DataNe
   const resultHistory = resultHistoryHandlers({
     results,
     show: (documentUri, resultId) => {
-      showResults(documentUri);
-      ResultsPanel.find(documentUri)?.select(resultId);
+      showResults(documentUri, (panel) => {
+        panel.select(resultId);
+      });
     },
   });
   const { chartResult } = chartCommandHandlers({
@@ -319,34 +321,37 @@ export async function activate(context: vscode.ExtensionContext): Promise<DataNe
   });
 
   const pageActions: PageActions = {};
-  const showResults = (documentUri: string): void => {
-    ResultsPanel.show(
-      {
-        extensionUri: context.extensionUri,
-        results,
-        runner,
-        editor,
-        saver,
-        copier,
-        links,
-        openRelated,
-        reloadTable: (resultId, change) => tables.reload(resultId, change),
-        exportResult,
-        importInto: (connectionId, table) =>
-          pageActions.importInto?.(connectionId, table) ?? Promise.resolve(),
-        runSql: (request) =>
-          pageActions.runSql?.(request) ??
-          Promise.resolve({ ok: false, error: vscode.l10n.t('Try again in a moment') }),
-        targetOf: (uri) => tables.viewOf(uri)?.target ?? editors.bindings.get(uri),
-        tableOf: (uri) => tables.viewOf(uri),
-        chartResult,
-        showHistory: (uri) => resultHistory.showHistory(uri),
-        policy: (connectionId) => policyOf(store.get(connectionId)),
-        logger,
-      },
-      documentUri,
-    );
+  /** Shows a document's results where the setting asks (V16.2), then hands the panel on. */
+  const showResults = (documentUri: string, then?: (panel: ResultsPanel) => void): void => {
+    const deps = resultsPanelDeps();
+    ResultsPanel.place(deps, documentUri, readResultsPosition()).then(then, (error: unknown) => {
+      logger.warn('Could not place the results panel below the editor', error);
+      then?.(ResultsPanel.show(deps, documentUri));
+    });
   };
+  const resultsPanelDeps = (): ResultsPanelDeps => ({
+    extensionUri: context.extensionUri,
+    results,
+    runner,
+    editor,
+    saver,
+    copier,
+    links,
+    openRelated,
+    reloadTable: (resultId, change) => tables.reload(resultId, change),
+    exportResult,
+    importInto: (connectionId, table) =>
+      pageActions.importInto?.(connectionId, table) ?? Promise.resolve(),
+    runSql: (request) =>
+      pageActions.runSql?.(request) ??
+      Promise.resolve({ ok: false, error: vscode.l10n.t('Try again in a moment') }),
+    targetOf: (uri) => tables.viewOf(uri)?.target ?? editors.bindings.get(uri),
+    tableOf: (uri) => tables.viewOf(uri),
+    chartResult,
+    showHistory: (uri) => resultHistory.showHistory(uri),
+    policy: (connectionId) => policyOf(store.get(connectionId)),
+    logger,
+  });
 
   const openTable = async (node: TableNode): Promise<void> => {
     const target: SessionTarget = {

@@ -225,14 +225,122 @@ function identity(input: ConnectionInput): string {
   ]);
 }
 
+/**
+ * Laravel Sail's database services and the variable each one's published port is read
+ * from on the host (`'${FORWARD_DB_PORT:-3306}:3306'` in Sail's compose file).
+ */
+const SAIL_FORWARDS: Readonly<Record<string, string>> = {
+  mysql: 'FORWARD_DB_PORT',
+  mariadb: 'FORWARD_DB_PORT',
+  pgsql: 'FORWARD_DB_PORT',
+  redis: 'FORWARD_REDIS_PORT',
+  valkey: 'FORWARD_VALKEY_PORT',
+  mongodb: 'FORWARD_MONGODB_PORT',
+};
+
+const SAIL_FORWARD_KEYS = new Set(Object.values(SAIL_FORWARDS));
+
+/**
+ * True when a .env belongs to a Laravel Sail project: it sets one of Sail's forwarded
+ * ports, or a compose file next to it builds Sail's runtime (`vendor/laravel/sail`, or
+ * the `sail-8.x/app` image after `sail:publish`).
+ */
+export function isSailProject(
+  vars: ReadonlyMap<string, string>,
+  composeFiles: readonly string[] = [],
+): boolean {
+  for (const key of vars.keys()) {
+    if (SAIL_FORWARD_KEYS.has(key.toUpperCase())) {
+      return true;
+    }
+  }
+  return composeFiles.some((text) => /laravel\/sail|\bsail-[\d.]+\/app\b/.test(text));
+}
+
+/**
+ * True when the editor's extension host runs in a container, where Docker's service
+ * names resolve: a dev container, an attached container, or Sail's own app container
+ * (which sets `LARAVEL_SAIL=1`).
+ */
+export function runsInsideContainer(
+  remoteName: string | undefined,
+  env: Readonly<Record<string, string | undefined>>,
+): boolean {
+  return (
+    remoteName === 'dev-container' ||
+    remoteName === 'attached-container' ||
+    env.LARAVEL_SAIL === '1'
+  );
+}
+
+/** `3307` or `127.0.0.1:3307`, as a compose port mapping takes a forwarded port. */
+function forwardedAddress(value: string | undefined): { host: string; port: number } | undefined {
+  const match = /^\s*(?:(\d{1,3}(?:\.\d{1,3}){3}):)?(\d{1,5})\s*$/.exec(value ?? '');
+  if (match === null) {
+    return undefined;
+  }
+  const port = Number(match[2]);
+  if (port < 1 || port > 65_535) {
+    return undefined;
+  }
+  const bound = match[1];
+  // Published on every address, the port is reached on the loopback one.
+  return { host: bound === undefined || bound === '0.0.0.0' ? '127.0.0.1' : bound, port };
+}
+
+/**
+ * A connection to one of Sail's services as the host reaches it: `DB_HOST=mysql` only
+ * resolves inside Docker's network, so it becomes `127.0.0.1` on the forwarded port, or
+ * on the port the .env names (Sail publishes the service's own port by default).
+ */
+function fromHost(candidate: EnvCandidate, vars: ReadonlyMap<string, string>): EnvCandidate {
+  const { input } = candidate;
+  const service = input.host?.toLowerCase();
+  const forward = service === undefined ? undefined : SAIL_FORWARDS[service];
+  if (
+    forward === undefined ||
+    input.ssh !== undefined ||
+    input.mongo?.mode === 'srv' ||
+    (input.mongo?.nodes?.length ?? 0) > 0 ||
+    (input.redis?.nodes?.length ?? 0) > 0
+  ) {
+    return candidate;
+  }
+  const forwarded = forwardedAddress(vars.get(forward));
+  const { port: own, ...rest } = input;
+  const port = forwarded?.port ?? own;
+  return {
+    ...candidate,
+    // The name stays the one the service gave ("redis", not "127.0.0.1").
+    input: {
+      ...rest,
+      host: forwarded?.host ?? '127.0.0.1',
+      ...(port === undefined ? {} : { port }),
+    },
+    source: `${candidate.source}${forwarded === undefined ? '' : `, ${forward}`} (Laravel Sail)`,
+  };
+}
+
+export interface EnvImportOptions {
+  /**
+   * The .env is a Laravel Sail project's and the editor runs on the host: connections
+   * to Sail's services go to the ports Docker publishes (V16.1, GitHub issue #1).
+   */
+  readonly sail?: boolean;
+}
+
 /** Every connection a .env file describes, URLs first, in file order. */
-export function connectionsFromEnv(vars: ReadonlyMap<string, string>): EnvCandidate[] {
+export function connectionsFromEnv(
+  vars: ReadonlyMap<string, string>,
+  options: EnvImportOptions = {},
+): EnvCandidate[] {
   const found: EnvCandidate[] = [];
   const seen = new Set<string>();
-  const add = (candidate: EnvCandidate | undefined): void => {
-    if (candidate === undefined) {
+  const add = (described: EnvCandidate | undefined): void => {
+    if (described === undefined) {
       return;
     }
+    const candidate = options.sail === true ? fromHost(described, vars) : described;
     const key = identity(candidate.input);
     if (!seen.has(key)) {
       seen.add(key);

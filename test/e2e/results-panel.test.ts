@@ -112,3 +112,144 @@ describe('results panel', () => {
     await vscode.commands.executeCommand('datanest.results.export');
   });
 });
+
+interface EditorLayout {
+  readonly orientation: number;
+  readonly groups?: readonly EditorLayout[];
+}
+
+/** The editor's own description of its grid: orientation 0 is side by side, 1 is stacked. */
+async function layout(): Promise<EditorLayout> {
+  return await vscode.commands.executeCommand<EditorLayout>('vscode.getEditorLayout');
+}
+
+/** Where the keyboard is; read anew each time, as focus moves under the test. */
+function activeUri(): string | undefined {
+  return vscode.window.activeTextEditor?.document.uri.toString();
+}
+
+function activeColumn(): vscode.ViewColumn | undefined {
+  return vscode.window.activeTextEditor?.viewColumn;
+}
+
+function resultColumns(): (vscode.ViewColumn | undefined)[] {
+  return vscode.window.tabGroups.all
+    .filter((group) =>
+      group.tabs.some(
+        (tab) =>
+          tab.input instanceof vscode.TabInputWebview && tab.input.viewType.endsWith(VIEW_TYPE),
+      ),
+    )
+    .map((group) => group.viewColumn);
+}
+
+describe('results panel position (V16.2)', () => {
+  const setPosition = async (value: string | undefined): Promise<void> => {
+    await vscode.workspace
+      .getConfiguration('datanest')
+      .update('results.position', value, vscode.ConfigurationTarget.Global);
+  };
+
+  before(async () => {
+    await vscode.extensions.getExtension(EXTENSION_ID)?.activate();
+  });
+
+  beforeEach(async () => {
+    await setPosition('below');
+  });
+
+  afterEach(async () => {
+    await vscode.commands.executeCommand('workbench.action.closeAllEditors');
+    await waitForResultTabs(0);
+    await vscode.commands.executeCommand('vscode.setEditorLayout', {
+      orientation: 0,
+      groups: [{}],
+    });
+  });
+
+  after(async () => {
+    await setPosition(undefined);
+  });
+
+  it('opens under the query in a new group and leaves the cursor in the editor', async () => {
+    const document = await openQuery();
+    await vscode.commands.executeCommand('datanest.results.show');
+    await waitForResultTabs(1);
+    const grid = await layout();
+    assert.equal(grid.orientation, 1, 'the groups are stacked');
+    assert.equal(grid.groups?.length, 2);
+    assert.deepEqual(resultColumns(), [vscode.ViewColumn.Two]);
+    assert.equal(activeUri(), document.uri.toString());
+    assert.equal(activeColumn(), vscode.ViewColumn.One);
+  });
+
+  it('puts the panels of other queries of the editor in the same group below', async () => {
+    await openQuery('SELECT 1;');
+    await vscode.commands.executeCommand('datanest.results.show');
+    await waitForResultTabs(1);
+    const second = await openQuery('SELECT 2;');
+    assert.equal(activeColumn(), vscode.ViewColumn.One);
+    await vscode.commands.executeCommand('datanest.results.show');
+    await waitForResultTabs(2);
+    assert.equal(vscode.window.tabGroups.all.length, 2, 'no third group');
+    assert.deepEqual(resultColumns(), [vscode.ViewColumn.Two]);
+    assert.equal(activeUri(), second.uri.toString());
+  });
+
+  it('reuses a group that is already under the editor', async () => {
+    await vscode.commands.executeCommand('vscode.setEditorLayout', {
+      orientation: 1,
+      groups: [{}, {}],
+    });
+    await vscode.commands.executeCommand('workbench.action.focusFirstEditorGroup');
+    const document = await openQuery();
+    assert.equal(activeColumn(), vscode.ViewColumn.One);
+    await vscode.commands.executeCommand('datanest.results.show');
+    await waitForResultTabs(1);
+    assert.equal(vscode.window.tabGroups.all.length, 2);
+    assert.deepEqual(resultColumns(), [vscode.ViewColumn.Two]);
+    assert.equal(activeUri(), document.uri.toString());
+  });
+
+  it('goes under the editor it belongs to when the editors stand side by side', async () => {
+    await openQuery('SELECT 1;');
+    const right = await vscode.workspace.openTextDocument({
+      language: 'sql',
+      content: 'SELECT 2;',
+    });
+    await vscode.window.showTextDocument(right, {
+      viewColumn: vscode.ViewColumn.Two,
+      preview: false,
+    });
+    await vscode.commands.executeCommand('datanest.results.show');
+    await waitForResultTabs(1);
+    const grid = await layout();
+    assert.equal(grid.orientation, 0, 'the two editors still stand side by side');
+    assert.equal(grid.groups?.[0]?.groups?.length ?? 0, 0, 'nothing under the left editor');
+    assert.equal(grid.groups?.[1]?.groups?.length, 2, 'the right editor got a group under it');
+    assert.equal(activeUri(), right.uri.toString());
+  });
+
+  it('splits the editor once when the results are asked for twice at once', async () => {
+    await openQuery();
+    await Promise.all([
+      vscode.commands.executeCommand('datanest.results.show'),
+      vscode.commands.executeCommand('datanest.results.show'),
+    ]);
+    await waitForResultTabs(1);
+    await sleep(300);
+    assert.equal(vscode.window.tabGroups.all.length, 2);
+    assert.equal(resultTabs().length, 1);
+  });
+
+  it('still opens beside the query by default', async () => {
+    await setPosition(undefined);
+    const document = await openQuery();
+    await vscode.commands.executeCommand('datanest.results.show');
+    await waitForResultTabs(1);
+    const grid = await layout();
+    assert.equal(grid.orientation, 0, 'the groups stand side by side');
+    assert.equal(grid.groups?.length, 2);
+    assert.equal(activeUri(), document.uri.toString());
+  });
+});

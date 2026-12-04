@@ -2,7 +2,8 @@
 
 ## The grid
 
-Results open beside the SQL editor, one tab per run (a document keeps its last 20). The
+Results open beside the SQL editor, or under it with the `datanest.results.position`
+setting set to `below`, one tab per run (a document keeps its last 20). The
 grid draws only the rows on screen, so a result of a million rows scrolls as smoothly as
 one of ten; the rows themselves stay in the extension, and the page asks for the ones it
 shows. Values keep their precision: a `BIGINT`, a `DECIMAL` or a timestamp is shown,

@@ -45,6 +45,15 @@ export function normalizeColumnLimit(value: unknown): number {
     : DEFAULT_COLUMN_LIMIT;
 }
 
+/** Where a SQL editor's results panel opens (V16.2): next to the editor or under it. */
+export const RESULTS_POSITIONS = ['beside', 'below'] as const;
+export type ResultsPosition = (typeof RESULTS_POSITIONS)[number];
+
+/** The position the setting asks for; anything else is the usual "beside". */
+export function positionFromSettings(value: unknown): ResultsPosition {
+  return value === 'below' ? 'below' : 'beside';
+}
+
 /** The look for the two settings as the user wrote them; wrong values fall back. */
 export function lookFromSettings(density: unknown, maxColumnWidth: unknown): ResultsLook {
   return {

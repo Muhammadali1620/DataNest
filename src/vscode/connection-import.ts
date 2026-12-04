@@ -7,7 +7,9 @@ import {
   connectionsFromEnv,
   type EnvCandidate,
   isEnvFileName,
+  isSailProject,
   parseDotenv,
+  runsInsideContainer,
   sameTarget,
 } from '../services/env-import';
 import { type ConnectionInput, describeTarget, isFileDriver } from '../shared/connection';
@@ -95,6 +97,27 @@ async function askForUrl(): Promise<string | undefined> {
   });
 }
 
+/** Compose files Docker Compose itself looks for in a project folder. */
+const COMPOSE_FILES = ['compose.yaml', 'compose.yml', 'docker-compose.yml', 'docker-compose.yaml'];
+
+/** The compose files next to a .env file, as text; the missing ones are skipped. */
+async function composeFilesBeside(file: vscode.Uri): Promise<string[]> {
+  const folder = vscode.Uri.joinPath(file, '..');
+  const texts: string[] = [];
+  for (const name of COMPOSE_FILES) {
+    try {
+      texts.push(
+        new TextDecoder().decode(
+          await vscode.workspace.fs.readFile(vscode.Uri.joinPath(folder, name)),
+        ),
+      );
+    } catch {
+      // Not there: most folders have one compose file or none.
+    }
+  }
+  return texts;
+}
+
 interface FoundCandidate extends EnvCandidate {
   readonly file: vscode.Uri;
 }
@@ -109,10 +132,14 @@ export async function importConnectionsFromEnv(deps: ConnectionImportDeps): Prom
     (uri) => isEnvFileName(uri.path.split('/').pop() ?? ''),
   );
   const found: FoundCandidate[] = [];
+  // Inside a container Sail's service names resolve, so the .env is taken as it is.
+  const inside = runsInsideContainer(vscode.env.remoteName, process.env);
   for (const file of files) {
     try {
       const text = new TextDecoder().decode(await vscode.workspace.fs.readFile(file));
-      for (const candidate of connectionsFromEnv(parseDotenv(text))) {
+      const vars = parseDotenv(text);
+      const sail = !inside && isSailProject(vars, await composeFilesBeside(file));
+      for (const candidate of connectionsFromEnv(vars, { sail })) {
         const input = anchored(candidate.input, dirname(file.fsPath));
         try {
           connectionInputSchema.parse(input);

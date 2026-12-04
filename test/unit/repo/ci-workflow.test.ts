@@ -22,7 +22,7 @@ interface Job {
 }
 
 interface Workflow {
-  on: { push: { branches: string[]; tags: string[] }; pull_request: unknown };
+  on: { push: { branches: string[]; tags?: string[] }; pull_request: unknown };
   permissions: Record<string, string>;
   env: { NODE_VERSION: number };
   jobs: Record<string, Job>;
@@ -42,9 +42,10 @@ function runs(job: Job): string[] {
 const ALL_OS = ['ubuntu-latest', 'windows-latest', 'macos-latest'];
 
 describe('.github/workflows/ci.yml (V0.11)', () => {
-  it('runs on pushes to main, step tags and pull requests', () => {
+  it('runs on pushes to main and pull requests, not on tags', () => {
     expect(workflow.on.push.branches).toEqual(['main']);
-    expect(workflow.on.push.tags).toContain('V*');
+    // A tag goes only on a commit already green on main; running again spends minutes.
+    expect(workflow.on.push).not.toHaveProperty('tags');
     expect(workflow.on).toHaveProperty('pull_request');
   });
 

@@ -132,6 +132,23 @@ function activeColumn(): vscode.ViewColumn | undefined {
   return vscode.window.activeTextEditor?.viewColumn;
 }
 
+/**
+ * Waits for the keyboard to come back to an editor: "Show Results" returns at once, and
+ * the panel is placed (and the editor focused again) a moment later.
+ */
+async function waitForFocus(uri: string, column?: vscode.ViewColumn): Promise<void> {
+  const deadline = Date.now() + 15_000;
+  const back = (): boolean =>
+    activeUri() === uri && (column === undefined || activeColumn() === column);
+  while (!back() && Date.now() < deadline) {
+    await sleep(50);
+  }
+  assert.equal(activeUri(), uri, 'the editor has the keyboard again');
+  if (column !== undefined) {
+    assert.equal(activeColumn(), column);
+  }
+}
+
 function resultColumns(): (vscode.ViewColumn | undefined)[] {
   return vscode.window.tabGroups.all
     .filter((group) =>
@@ -179,21 +196,21 @@ describe('results panel position (V16.2)', () => {
     assert.equal(grid.orientation, 1, 'the groups are stacked');
     assert.equal(grid.groups?.length, 2);
     assert.deepEqual(resultColumns(), [vscode.ViewColumn.Two]);
-    assert.equal(activeUri(), document.uri.toString());
-    assert.equal(activeColumn(), vscode.ViewColumn.One);
+    await waitForFocus(document.uri.toString(), vscode.ViewColumn.One);
   });
 
   it('puts the panels of other queries of the editor in the same group below', async () => {
-    await openQuery('SELECT 1;');
+    const first = await openQuery('SELECT 1;');
     await vscode.commands.executeCommand('datanest.results.show');
     await waitForResultTabs(1);
+    await waitForFocus(first.uri.toString(), vscode.ViewColumn.One);
     const second = await openQuery('SELECT 2;');
     assert.equal(activeColumn(), vscode.ViewColumn.One);
     await vscode.commands.executeCommand('datanest.results.show');
     await waitForResultTabs(2);
     assert.equal(vscode.window.tabGroups.all.length, 2, 'no third group');
     assert.deepEqual(resultColumns(), [vscode.ViewColumn.Two]);
-    assert.equal(activeUri(), second.uri.toString());
+    await waitForFocus(second.uri.toString());
   });
 
   it('reuses a group that is already under the editor', async () => {
@@ -208,7 +225,7 @@ describe('results panel position (V16.2)', () => {
     await waitForResultTabs(1);
     assert.equal(vscode.window.tabGroups.all.length, 2);
     assert.deepEqual(resultColumns(), [vscode.ViewColumn.Two]);
-    assert.equal(activeUri(), document.uri.toString());
+    await waitForFocus(document.uri.toString());
   });
 
   it('goes under the editor it belongs to when the editors stand side by side', async () => {
@@ -227,16 +244,17 @@ describe('results panel position (V16.2)', () => {
     assert.equal(grid.orientation, 0, 'the two editors still stand side by side');
     assert.equal(grid.groups?.[0]?.groups?.length ?? 0, 0, 'nothing under the left editor');
     assert.equal(grid.groups?.[1]?.groups?.length, 2, 'the right editor got a group under it');
-    assert.equal(activeUri(), right.uri.toString());
+    await waitForFocus(right.uri.toString());
   });
 
   it('splits the editor once when the results are asked for twice at once', async () => {
-    await openQuery();
+    const document = await openQuery();
     await Promise.all([
       vscode.commands.executeCommand('datanest.results.show'),
       vscode.commands.executeCommand('datanest.results.show'),
     ]);
     await waitForResultTabs(1);
+    await waitForFocus(document.uri.toString());
     await sleep(300);
     assert.equal(vscode.window.tabGroups.all.length, 2);
     assert.equal(resultTabs().length, 1);
@@ -250,6 +268,6 @@ describe('results panel position (V16.2)', () => {
     const grid = await layout();
     assert.equal(grid.orientation, 0, 'the groups stand side by side');
     assert.equal(grid.groups?.length, 2);
-    assert.equal(activeUri(), document.uri.toString());
+    await waitForFocus(document.uri.toString());
   });
 });

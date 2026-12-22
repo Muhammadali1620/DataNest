@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { ColumnDesign, TableDesign } from '../../../src/shared/table-design';
 import { diffTables, isEmptyDiff } from '../../../src/shared/table-diff';
+import { ordersDesign, withColumn } from '../../helpers/designs';
 
 function col(id: string, overrides: Partial<ColumnDesign> = {}): ColumnDesign {
   return {
@@ -169,5 +170,34 @@ describe('diffTables', () => {
     expect(diff.comment).toBe(true);
     expect(isEmptyDiff(diff)).toBe(false);
     expect(change((d) => ({ ...d, name: ' orders ' })).renamed).toBe(false);
+  });
+});
+
+describe('computed columns and properties in a diff', () => {
+  const options = { engine: 'InnoDB', collation: 'a_bin', rowFormat: '', autoIncrement: '3' };
+
+  it('notices a column that becomes computed or is computed another way', () => {
+    const base = ordersDesign();
+    const as = (expression: string, stored: boolean) =>
+      withColumn(base, 'note', { generated: { expression, stored } });
+    expect(diffTables(base, as('1', false)).changed[0]?.generated).toBe(true);
+    expect(diffTables(as('1', false), as('2', false)).changed[0]?.generated).toBe(true);
+    expect(diffTables(as('1', false), as('1', true)).changed[0]?.generated).toBe(true);
+    expect(isEmptyDiff(diffTables(as('1', false), as(' 1 ', false)))).toBe(true);
+  });
+
+  it('lists changed properties, and nothing when one side has none', () => {
+    const before = ordersDesign({ options });
+    const after = ordersDesign({ options: { ...options, engine: 'Aria', rowFormat: 'PAGE' } });
+    expect(diffTables(before, after).options).toEqual(['engine', 'rowFormat']);
+    expect(isEmptyDiff(diffTables(before, after))).toBe(false);
+    expect(diffTables(before, ordersDesign()).options).toEqual([]);
+    expect(diffTables(ordersDesign(), after).options).toEqual([]);
+  });
+
+  it('is not empty when only the columns are to be converted', () => {
+    const before = ordersDesign({ options });
+    const after = ordersDesign({ options: { ...options, convertColumns: true } });
+    expect(isEmptyDiff(diffTables(before, after))).toBe(false);
   });
 });

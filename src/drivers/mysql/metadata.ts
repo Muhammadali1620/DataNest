@@ -9,6 +9,7 @@ import type {
   ObjectRef,
   ObjectScope,
   TableInfo,
+  TableOptionChoices,
   TableRef,
   TableStats,
   TableStructure,
@@ -61,12 +62,7 @@ export class MysqlMetadata implements MetadataReader {
   }
 
   async tableStats(scope: ObjectScope): Promise<TableStats[]> {
-    if (!this.freshStats) {
-      this.freshStats = true;
-      // MySQL 8 answers from a cache refreshed once a day, so a filled table says 0
-      // rows; MariaDB and TiDB have no such cache, nor the variable.
-      await this.query('SET SESSION information_schema_stats_expiry = 0').catch(() => undefined);
-    }
+    await this.readFreshStats();
     // TABLE_ROWS is InnoDB's estimate; views have no rows, and their comment is "VIEW".
     const rows = await this.query(
       `SELECT TABLE_NAME, TABLE_ROWS, DATA_LENGTH + INDEX_LENGTH,
@@ -77,6 +73,15 @@ export class MysqlMetadata implements MetadataReader {
       [scope.database ?? null],
     );
     return rows.map((row) => tableStats(asText(row[0]) ?? '', row[1], row[2], row[3]));
+  }
+
+  private async readFreshStats(): Promise<void> {
+    if (!this.freshStats) {
+      this.freshStats = true;
+      // MySQL 8 answers from a cache refreshed once a day, so a filled table says 0
+      // rows; MariaDB and TiDB have no such cache, nor the variable.
+      await this.query('SET SESSION information_schema_stats_expiry = 0').catch(() => undefined);
+    }
   }
 
   async listColumns(table: TableRef): Promise<ColumnInfo[]> {
@@ -197,7 +202,8 @@ export class MysqlMetadata implements MetadataReader {
   async listIndexes(table: TableRef): Promise<IndexInfo[]> {
     // COLUMN_NAME is NULL for a functional index part (MySQL 8.0.13+).
     const rows = await this.query(
-      `SELECT INDEX_NAME, NON_UNIQUE, COLUMN_NAME, INDEX_TYPE FROM information_schema.STATISTICS
+      `SELECT INDEX_NAME, NON_UNIQUE, COLUMN_NAME, INDEX_TYPE, SUB_PART, COLLATION
+       FROM information_schema.STATISTICS
        WHERE TABLE_SCHEMA = COALESCE(?, DATABASE()) AND TABLE_NAME = ?
        ORDER BY INDEX_NAME <> 'PRIMARY', INDEX_NAME, SEQ_IN_INDEX`,
       [table.database ?? null, table.name],
@@ -208,7 +214,7 @@ export class MysqlMetadata implements MetadataReader {
         const method = asText(row[3]);
         return {
           name,
-          column: asText(row[2]),
+          column: indexPart(asText(row[2]), name, asText(row[4]), asText(row[5])),
           unique: asText(row[1]) === '0',
           primary: name === 'PRIMARY',
           ...(method === undefined ? {} : { method }),
@@ -218,11 +224,41 @@ export class MysqlMetadata implements MetadataReader {
   }
 
   async describeTable(table: TableRef): Promise<TableStructure> {
+    // The next AUTO_INCREMENT number is one of those statistics.
+    await this.readFreshStats();
     return await readMysqlStructure(
       async (sql, params) => await this.query(sql, params),
       table,
       this,
     );
+  }
+
+  async tableOptionChoices(): Promise<TableOptionChoices> {
+    const engines = await this.query(
+      `SELECT ENGINE FROM information_schema.ENGINES
+       WHERE SUPPORT IN ('YES', 'DEFAULT')
+         AND ENGINE NOT IN ('PERFORMANCE_SCHEMA', 'SEQUENCE', 'MRG_MYISAM', 'MRG_MyISAM')
+       ORDER BY SUPPORT <> 'DEFAULT', ENGINE`,
+    );
+    const [version] = await this.query('SELECT VERSION()');
+    const mariaDb = /mariadb/iu.test(asText(version?.[0]) ?? '');
+    return {
+      engines: engines.map((row) => asText(row[0]) ?? '').filter((name) => name !== ''),
+      collations: await this.listCollations(),
+      computedNotNull: !mariaDb,
+    };
+  }
+
+  /** Collations by the name a table uses; MariaDB 10.10+ keeps the full one apart. */
+  private async listCollations(): Promise<string[]> {
+    const names = async (column: string): Promise<string[]> => {
+      const rows = await this.query(
+        `SELECT DISTINCT ${column} FROM information_schema.COLLATION_CHARACTER_SET_APPLICABILITY
+         ORDER BY 1`,
+      );
+      return rows.map((row) => asText(row[0]) ?? '').filter((name) => name !== '');
+    };
+    return await names('FULL_COLLATION_NAME').catch(() => names('COLLATION_NAME'));
   }
 
   async getDefinition(object: ObjectRef): Promise<string[]> {
@@ -266,6 +302,22 @@ export class MysqlMetadata implements MetadataReader {
       throw toMysqlDbError(error);
     }
   }
+}
+
+/**
+ * A part of an index: `note`, or `note(10)` and `note DESC`, which the designer keeps as
+ * they are. The primary key names plain columns: it says which rows are which.
+ */
+function indexPart(
+  column: string | undefined,
+  index: string | undefined,
+  prefix: string | undefined,
+  order: string | undefined,
+): string | undefined {
+  if (column === undefined || index === 'PRIMARY') {
+    return column;
+  }
+  return `${column}${prefix === undefined ? '' : `(${prefix})`}${order === 'D' ? ' DESC' : ''}`;
 }
 
 /**

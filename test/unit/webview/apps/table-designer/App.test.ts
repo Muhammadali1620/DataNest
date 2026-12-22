@@ -30,6 +30,7 @@ function state(overrides: Partial<TableDesignerState> = {}): TableDesignerState 
       uniqueIndexes: true,
       triggers: false,
       checks: false,
+      computedColumns: false,
     },
     design: newTableDesign('mysql'),
     kept: { indexes: [], columns: [] },
@@ -172,6 +173,7 @@ describe('table designer App', () => {
           uniqueIndexes: true,
           triggers: false,
           checks: false,
+          computedColumns: false,
         },
         design: newTableDesign('sqlite'),
       }),
@@ -467,6 +469,7 @@ describe('table designer App', () => {
           uniqueIndexes: true,
           triggers: false,
           checks: false,
+          computedColumns: false,
         },
         design: {
           ...newTableDesign('postgres', 'orders'),
@@ -629,6 +632,7 @@ describe('table designer App: what the database cannot do (V6.3)', () => {
           uniqueIndexes: false,
           triggers: false,
           checks: false,
+          computedColumns: false,
         },
         design: indexed,
       }),
@@ -925,5 +929,111 @@ describe('moving a stored column where the database cannot', () => {
     expect(screen.getAllByRole('button', { name: /^Move column b up$/u }).length).toBeGreaterThan(
       0,
     );
+  });
+});
+
+describe('computed columns and table properties (V17)', () => {
+  const options = { engine: 'InnoDB', collation: 'utf8mb4_bin', rowFormat: '', autoIncrement: '4' };
+
+  function mysqlState(
+    overrides: Partial<TableDesignerState> = {},
+    computedNotNull = true,
+  ): TableDesignerState {
+    const base = state(overrides);
+    return {
+      ...base,
+      features: {
+        ...base.features,
+        computedColumns: true,
+        tableOptions: {
+          engines: ['InnoDB', 'Aria'],
+          collations: ['utf8mb4_bin', 'latin1_bin'],
+          computedNotNull,
+        },
+      },
+    };
+  }
+
+  const select = (label: string): HTMLSelectElement =>
+    screen.getByLabelText<HTMLSelectElement>(label);
+
+  it('turns a column computed and sends its expression', async () => {
+    const { saves } = await setup(mysqlState({ design: newTableDesign('mysql', 't') }));
+    await fireEvent.change(select('Value of column id'), { target: { value: 'virtual' } });
+    expect(screen.queryByLabelText('Default of column id')).toBeNull();
+    expect(input('Auto of column id').disabled).toBe(true);
+    await fireEvent.click(screen.getByRole('button', { name: /Save/u }));
+    expect(saves).toEqual([]);
+    expect(screen.getByText('Enter the expression the column is computed from')).toBeTruthy();
+    await fireEvent.input(input('Expression of column id'), { target: { value: 'a * 2' } });
+    await fireEvent.click(screen.getByRole('button', { name: /Save/u }));
+    await waitFor(() => {
+      expect(saves[0]?.columns[0]?.generated).toEqual({ expression: 'a * 2', stored: false });
+    });
+  });
+
+  it('has no NOT NULL for a computed column on MariaDB', async () => {
+    await setup(mysqlState({ design: newTableDesign('mysql', 't') }, false));
+    await fireEvent.click(input('Key of column id'));
+    await fireEvent.change(select('Value of column id'), { target: { value: 'stored' } });
+    expect(input('Not null of column id').checked).toBe(false);
+    expect(input('Not null of column id').disabled).toBe(true);
+  });
+
+  it('offers neither where the database has none', async () => {
+    await setup();
+    expect(screen.queryByLabelText('Value of column id')).toBeNull();
+    expect(screen.queryByTestId('table-options')).toBeNull();
+  });
+
+  it('shows and changes the properties of a stored table', async () => {
+    const design = { ...newTableDesign('mysql', 't'), options };
+    const { saves } = await setup(mysqlState({ mode: 'edit', design }));
+    expect(select('Engine').value).toBe('InnoDB');
+    expect([...select('Engine').options].map((item) => item.value)).toEqual(['InnoDB', 'Aria']);
+    await fireEvent.change(select('Engine'), { target: { value: 'Aria' } });
+    await fireEvent.input(input('Collation'), { target: { value: 'latin1_bin' } });
+    await fireEvent.change(select('Row format'), { target: { value: 'PAGE' } });
+    await fireEvent.input(input('Next AUTO_INCREMENT'), { target: { value: '90' } });
+    await fireEvent.click(input('Convert the existing text columns to this collation too'));
+    await fireEvent.click(screen.getByRole('button', { name: /Save/u }));
+    await waitFor(() => {
+      expect(saves[0]?.options).toEqual({
+        engine: 'Aria',
+        collation: 'latin1_bin',
+        rowFormat: 'PAGE',
+        autoIncrement: '90',
+        convertColumns: true,
+      });
+    });
+  });
+
+  it('keeps an engine the server does not list, and names a bad number', async () => {
+    const design = { ...newTableDesign('mysql', 't'), options: { ...options, engine: 'TokuDB' } };
+    const { saves } = await setup(mysqlState({ mode: 'edit', design }));
+    expect(select('Engine').value).toBe('TokuDB');
+    await fireEvent.input(input('Next AUTO_INCREMENT'), { target: { value: '1x' } });
+    expect(screen.getByText('Enter a whole number')).toBeTruthy();
+    await fireEvent.click(screen.getByRole('button', { name: /Save/u }));
+    expect(saves).toEqual([]);
+  });
+
+  it('leaves a new table to the server and has nothing to convert', async () => {
+    await setup(mysqlState());
+    expect(select('Engine').value).toBe('');
+    expect(screen.queryByLabelText(/^Convert the existing/u)).toBeNull();
+  });
+
+  it('explains the notes of the plan', async () => {
+    const { setPreview } = await setup(mysqlState({ design: newTableDesign('mysql', 't') }));
+    setPreview(() => ({
+      statements: ['ALTER TABLE t ENGINE = MEMORY'],
+      notes: ['table-rewrite', 'engine-limits', 'values-replaced'],
+    }));
+    await fireEvent.input(input('Comment'), { target: { value: 'x' } });
+    await fireEvent.click(screen.getByRole('tab', { name: /SQL/u }));
+    await waitFor(() => {
+      expect(screen.getAllByRole('note')).toHaveLength(3);
+    });
   });
 });

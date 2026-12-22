@@ -107,7 +107,9 @@ export function checkPlanFor(
       throw new DbError('unsupported', msg('Open the table again to change its checks'));
     }
     const plan = dialect.ddl.changeCheck(table, structure, change);
-    return { statements: [...plan.statements], recovery: [...plan.recovery] };
+    if (plan !== undefined) {
+      return { statements: [...plan.statements], recovery: [...plan.recovery] };
+    }
   }
   return {
     statements: [

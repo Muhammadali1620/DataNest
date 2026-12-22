@@ -48,6 +48,9 @@ export const columnDesignSchema: Schema<ColumnDesign> = object({
   autoIncrement: boolean(),
   primaryKey: boolean(),
   comment: string({ maxLength: DESIGN_LIMITS.comment }),
+  generated: optional(
+    object({ expression: string({ maxLength: DESIGN_LIMITS.expression }), stored: boolean() }),
+  ),
 });
 
 const idSchema = string({ minLength: 1, maxLength: ID_LENGTH });
@@ -75,12 +78,23 @@ export const foreignKeyDesignSchema: Schema<ForeignKeyDesign> = object({
   onUpdate: literal(...REFERENTIAL_ACTIONS),
 });
 
+const optionSchema = string({ maxLength: DESIGN_LIMITS.option });
+
 export const tableDesignSchema: Schema<TableDesign> = object({
   name: string({ maxLength: DESIGN_LIMITS.name }),
   comment: string({ maxLength: DESIGN_LIMITS.comment }),
   columns: array(columnDesignSchema, { maxLength: DESIGN_LIMITS.columns }),
   indexes: array(indexDesignSchema, { maxLength: DESIGN_LIMITS.indexes }),
   foreignKeys: array(foreignKeyDesignSchema, { maxLength: DESIGN_LIMITS.foreignKeys }),
+  options: optional(
+    object({
+      engine: optionSchema,
+      collation: optionSchema,
+      rowFormat: optionSchema,
+      autoIncrement: optionSchema,
+      convertColumns: optional(boolean()),
+    }),
+  ),
 });
 
 const namesSchema = array(string({ maxLength: DESIGN_LIMITS.name }), { maxLength: 100_000 });
@@ -94,7 +108,7 @@ const keptSchema = object({
     }),
     { maxLength: 1000 },
   ),
-  /** Computed columns, shown but never changed. */
+  /** Computed columns the designer cannot edit here, shown but never changed. */
   columns: array(string({ maxLength: DESIGN_LIMITS.name }), { maxLength: DESIGN_LIMITS.columns }),
 });
 
@@ -125,6 +139,16 @@ const stateSchema = object({
     triggers: boolean(),
     /** CHECK constraints can be listed, added and dropped here. */
     checks: boolean(),
+    /** Computed columns can be added and edited. */
+    computedColumns: boolean(),
+    /** What the server offers for the table's properties; absent where there are none. */
+    tableOptions: optional(
+      object({
+        engines: array(string({ maxLength: 200 }), { maxLength: 1000 }),
+        collations: array(string({ maxLength: 200 }), { maxLength: 20_000 }),
+        computedNotNull: boolean(),
+      }),
+    ),
   }),
   /** The tab to show first; the columns when absent. */
   tab: optional(literal(...TABLE_TABS)),
@@ -135,7 +159,10 @@ const stateSchema = object({
 const previewSchema = object({
   statements: array(string(), { maxLength: 10_000 }),
   /** Things worth knowing before running the statements. */
-  notes: array(literal('order-ignored', 'rebuild'), { maxLength: 10 }),
+  notes: array(
+    literal('order-ignored', 'rebuild', 'table-rewrite', 'engine-limits', 'values-replaced'),
+    { maxLength: 10 },
+  ),
   /** Why no SQL could be built, e.g. a database that cannot do this. */
   error: optional(string({ maxLength: 2000 })),
 });

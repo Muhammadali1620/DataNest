@@ -3,6 +3,22 @@
 All notable changes to this project are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versions follow [SemVer](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+
+- Table designer for MySQL and MariaDB: computed columns. A column can be a default, virtual or stored; its expression is typed next to it, and it can be added, changed, moved, indexed and dropped like any other ([#3](https://github.com/Muhammadali1620/DataNest/issues/3)).
+- Table designer for MySQL and MariaDB: the storage engine, the collation (with an option to convert the existing columns), the row format and the next AUTO_INCREMENT number ([#3](https://github.com/Muhammadali1620/DataNest/issues/3)). The SQL tab warns when the server will rewrite the whole table or the engine has no transactions.
+
+### Fixed
+
+- Table designer for MySQL and MariaDB: changing anything about a column no longer resets what the page does not show: its character set and collation, `INVISIBLE`, the SRID of a spatial column and, in MariaDB, a `CHECK` written in the column. A MariaDB `JSON` column lost both its collation and its JSON check that way.
+- MySQL 8: editing a column whose default is an expression with a text in it (such as `(concat('a', 'b'))`) no longer fails with a syntax error.
+- MariaDB: a check that belongs to a column can be dropped from the Checks tab.
+- MySQL and MariaDB: an index with a prefix length or a descending part is kept as it is instead of losing them when it was renamed.
+- Duplicate Table on MySQL and MariaDB keeps computed columns, collations, the engine and the row format, and the report names the indexes that were left out.
+- The table designer opens tables with very long enums, defaults or comments.
+
 ## [2.3.0] - 2026-12-04
 
 ### Added

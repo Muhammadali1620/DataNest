@@ -20,7 +20,11 @@ import { DbError } from '../../../../src/core/errors';
 import type { SchemaAction } from '../../../../src/services/schema-actions';
 import type { BuiltInSqlDriverId } from '../../../../src/shared/connection';
 import type { TableTab } from '../../../../src/shared/protocols/table-designer';
-import { newTableDesign, type TableDesign } from '../../../../src/shared/table-design';
+import {
+  DEFAULT_TABLE_OPTIONS,
+  newTableDesign,
+  type TableDesign,
+} from '../../../../src/shared/table-design';
 import { TableDesignerModel } from '../../../../src/vscode/panels/table-designer-model';
 import type { PerformOutcome } from '../../../../src/vscode/tree/schema-commands';
 
@@ -614,5 +618,57 @@ describe('barView', () => {
     stored.setStructure({ ...ORDERS, columns: ORDERS.columns.slice(0, 2) });
     expect(await stored.instance.state()).toMatchObject({ tableBar: { isView: false } });
     expect(await harness('postgres').instance.state()).not.toHaveProperty('tableBar');
+  });
+});
+
+describe('TableDesignerModel: computed columns and properties (V17)', () => {
+  const STRUCTURE: TableStructure = {
+    ...ORDERS,
+    columns: ORDERS.columns.map((column) =>
+      column.name === 'twice'
+        ? { ...column, generation: { expression: '`id` * 2', stored: false } }
+        : column,
+    ),
+    options: { engine: 'InnoDB', collation: 'utf8mb4_bin', rowFormat: '', autoIncrement: '4' },
+  };
+
+  it('sends what the server offers, and the stored properties with the design', async () => {
+    const { instance, metadata } = harness('mysql', { table: 'orders', structure: STRUCTURE });
+    const choices = { engines: ['InnoDB'], collations: ['utf8mb4_bin'], computedNotNull: false };
+    Object.assign(metadata, { tableOptionChoices: () => Promise.resolve(choices) });
+    const state = await instance.state();
+    expect(state.features).toMatchObject({ computedColumns: true, tableOptions: choices });
+    expect(state.design.options).toEqual(STRUCTURE.options);
+    expect(state.kept.columns).toEqual([]);
+    expect(state.kept.indexes).toEqual([{ name: 'ft_note', description: 'FULLTEXT (note)' }]);
+    expect(state.design.columns[2]?.generated).toEqual({ expression: '`id` * 2', stored: false });
+  });
+
+  it('opens the table even when the server hides its lists', async () => {
+    const { instance, metadata } = harness('mysql', { table: 'orders', structure: STRUCTURE });
+    Object.assign(metadata, { tableOptionChoices: () => Promise.reject(new Error('denied')) });
+    expect((await instance.state()).features.tableOptions).toEqual({
+      engines: [],
+      collations: [],
+      computedNotNull: true,
+    });
+  });
+
+  it('has none of it on other databases', async () => {
+    const { features, kept } = await harness('postgres', { table: 'orders' }).instance.state();
+    expect(features.computedColumns).toBe(false);
+    expect(features.tableOptions).toBeUndefined();
+    expect(kept.columns).toEqual(['twice']);
+  });
+
+  it('passes the notes of the plan to the page', async () => {
+    const { instance } = harness('mysql', { table: 'orders', structure: STRUCTURE });
+    const { design } = await instance.state();
+    expect(
+      instance.preview({
+        ...design,
+        options: { ...DEFAULT_TABLE_OPTIONS, ...design.options, engine: 'MyISAM' },
+      }).notes,
+    ).toEqual(['table-rewrite', 'engine-limits']);
   });
 });

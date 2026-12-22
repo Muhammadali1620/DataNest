@@ -12,6 +12,7 @@ import {
   composeType,
   designProblems,
   NO_BACKGROUND,
+  type TableBackground,
   type TableDesign,
 } from '../../shared/table-design';
 import { ConnectionManager, type SessionTarget } from '../connection-manager';
@@ -59,6 +60,7 @@ export type TransferNote =
   | { readonly kind: 'auto-increment-dropped'; readonly column: string }
   | { readonly kind: 'key-dropped'; readonly key: string; readonly target: string }
   | { readonly kind: 'generated-skipped'; readonly column: string }
+  | { readonly kind: 'index-skipped'; readonly index: string; readonly description: string }
   | { readonly kind: 'columns-skipped'; readonly columns: readonly string[] };
 
 export interface TableTransfer {
@@ -204,6 +206,14 @@ export class TableTransferService {
   }
 }
 
+/** The structure without what only its own server understands. */
+function portable({ options: _options, ...structure }: TableStructure): TableStructure {
+  return {
+    ...structure,
+    columns: structure.columns.map(({ generation: _generation, ...column }) => column),
+  };
+}
+
 /** One transfer: both sessions and dialects, and the steps per table. */
 class Job {
   private readonly from: Dialect;
@@ -242,7 +252,7 @@ class Job {
       }
       const structure = await this.reader.metadata.describeTable(source);
       const notes: TransferNote[] = [];
-      const design = this.translate(name, structure, notes);
+      const { design, background } = this.translate(name, structure, notes);
       const keysLater = this.to.dump.keysAfterData;
       let created = false;
       if (request.content !== 'data' && (!exists || request.existing === 'replace')) {
@@ -250,14 +260,16 @@ class Job {
           await each(this.writer, this.to.dump.dropRelations([target], 'table'));
         }
         const inline = keysLater ? { ...design, foreignKeys: [] } : design;
-        await each(this.writer, this.to.ddl.createTable(target, inline));
+        await each(this.writer, this.to.ddl.createTable(target, inline, background));
         created = true;
       } else if (!exists) {
         return failed(new DbError('not-found', msg('{0} does not exist on the target', name)));
       }
       // Rows go into the columns both sides have; an existing table may differ.
       const targetColumns = created
-        ? design.columns.map((column) => column.name)
+        ? design.columns
+            .filter((column) => column.generated === undefined)
+            .map((column) => column.name)
         : (await this.writer.metadata.describeTable(target)).columns
             .filter((column) => !column.generated)
             .map((column) => column.name);
@@ -298,13 +310,27 @@ class Job {
     return this.request.renames?.get(name) ?? name;
   }
 
-  /** The table's design for the target: types, defaults and keys in its words. */
-  private translate(name: string, structure: TableStructure, notes: TransferNote[]): TableDesign {
+  /**
+   * The table's design for the target: types, defaults and keys in its words. A copy on the
+   * same server also keeps what only that server understands: computed columns, the engine,
+   * collations; another server may not know them.
+   */
+  private translate(
+    name: string,
+    structure: TableStructure,
+    notes: TransferNote[],
+  ): { design: TableDesign; background: TableBackground | undefined } {
     const from = this.fromDriver.id;
     const to = this.toDriver.id;
-    const loaded = designFromStructure({ ...this.request.source.scope, name }, structure).design;
-    for (const column of structure.columns.filter((c) => c.generated)) {
-      notes.push({ kind: 'generated-skipped', column: column.name });
+    const { design: loaded, background } = designFromStructure(
+      { ...this.request.source.scope, name },
+      this.local ? structure : portable(structure),
+    );
+    for (const column of background.generatedColumns) {
+      notes.push({ kind: 'generated-skipped', column });
+    }
+    for (const index of background.fixedIndexes) {
+      notes.push({ kind: 'index-skipped', index: index.name, description: index.description });
     }
     const indexed = new Set<string>([
       ...structure.primaryKey,
@@ -340,6 +366,9 @@ class Job {
       indexes: loaded.indexes.map((index) => ({ ...index, name: own(index.name) })),
       // A key goes along when its table does, from the same scope; it then points at
       // the copy in the target scope.
+      ...(loaded.options === undefined
+        ? {}
+        : { options: { ...loaded.options, autoIncrement: '' } }),
       foreignKeys: loaded.foreignKeys.flatMap((key) => {
         const copied = this.request.tables.find(
           (table) => table.toLowerCase() === key.targetTable.toLowerCase(),
@@ -372,7 +401,7 @@ class Job {
         ),
       );
     }
-    return design;
+    return { design, background: this.local ? background : undefined };
   }
 
   private translateColumn(

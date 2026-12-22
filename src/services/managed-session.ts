@@ -12,6 +12,7 @@ import type {
   ObjectRef,
   ObjectScope,
   TableInfo,
+  TableOptionChoices,
   TableRef,
   TableStats,
   TableStructure,
@@ -176,6 +177,7 @@ export class ManagedSession implements Session {
 class ManagedMetadata implements MetadataReader {
   /** Present only when the driver keeps statistics, so callers can tell (V10.2.3). */
   readonly tableStats?: (scope: ObjectScope) => Promise<TableStats[]>;
+  readonly tableOptionChoices?: () => Promise<TableOptionChoices>;
 
   constructor(
     private readonly inner: MetadataReader,
@@ -184,6 +186,10 @@ class ManagedMetadata implements MetadataReader {
     const stats = inner.tableStats?.bind(inner);
     if (stats !== undefined) {
       this.tableStats = async (scope) => await this.guard(() => stats(scope));
+    }
+    const choices = inner.tableOptionChoices?.bind(inner);
+    if (choices !== undefined) {
+      this.tableOptionChoices = async () => await this.guard(() => choices());
     }
   }
 

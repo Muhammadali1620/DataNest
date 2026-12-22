@@ -14,9 +14,12 @@ import {
   removeColumn,
   removeForeignKey,
   removeIndex,
+  setValueKind,
   updateColumn,
   updateForeignKey,
   updateIndex,
+  updateOptions,
+  valueKind,
 } from '../../../../../webview/src/apps/table-designer/design-model';
 
 function three(): TableDesign {
@@ -261,5 +264,66 @@ describe('addColumn on Oracle (V6.4)', () => {
       autoIncrement: false,
       primaryKey: false,
     });
+  });
+});
+
+describe('setValueKind', () => {
+  const kinds = (design: TableDesign) => design.columns.map(valueKind);
+
+  it('turns a column computed, without default and numbering, and back', () => {
+    const design = updateColumn(three(), 'new-2', { defaultValue: '1', nullable: false }, 'mysql');
+    const virtual = setValueKind(design, 'new-2', 'virtual', true);
+    expect(kinds(virtual)).toEqual(['default', 'virtual', 'default']);
+    expect(virtual.columns[1]).toMatchObject({
+      defaultValue: '',
+      nullable: false,
+      generated: { expression: '', stored: false },
+    });
+    const plain = setValueKind(virtual, 'new-2', 'default', true);
+    expect(plain.columns[1]).not.toHaveProperty('generated');
+    expect(setValueKind(three(), 'new-1', 'stored', true).columns[0]?.autoIncrement).toBe(false);
+  });
+
+  it('keeps the expression between virtual and stored', () => {
+    const virtual = updateColumn(
+      setValueKind(three(), 'new-2', 'virtual', true),
+      'new-2',
+      { generated: { expression: 'a + 1', stored: false } },
+      'mysql',
+    );
+    expect(setValueKind(virtual, 'new-2', 'stored', true).columns[1]?.generated).toEqual({
+      expression: 'a + 1',
+      stored: true,
+    });
+    expect(setValueKind(virtual, 'new-2', 'virtual', true).columns[1]).toBe(virtual.columns[1]);
+  });
+
+  it('makes it nullable where a computed column cannot be NOT NULL (MariaDB)', () => {
+    const design = updateColumn(three(), 'new-2', { nullable: false }, 'mysql');
+    expect(setValueKind(design, 'new-2', 'virtual', false).columns[1]?.nullable).toBe(true);
+  });
+});
+
+describe('updateOptions and the problems of V17', () => {
+  it('changes one property over the defaults', () => {
+    const { options: _options, ...bare } = three();
+    expect(updateOptions(bare, { engine: 'Aria' }).options).toEqual({
+      engine: 'Aria',
+      collation: '',
+      rowFormat: '',
+      autoIncrement: '',
+    });
+  });
+
+  it('has a message and a place for each', () => {
+    expect(problemMessage({ kind: 'expression', column: 'a' })).toBe('designer.problem.expression');
+    expect(problemMessage({ kind: 'table-option', option: 'engine' })).toBe(
+      'designer.problem.optionName',
+    );
+    expect(problemMessage({ kind: 'table-option', option: 'autoIncrement' })).toBe(
+      'designer.problem.optionNumber',
+    );
+    expect(problemPlace({ kind: 'table-option', option: 'engine' })).toBe('table');
+    expect(problemPlace({ kind: 'expression', column: 'a' })).toBe('columns');
   });
 });

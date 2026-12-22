@@ -18,12 +18,21 @@ export interface ColumnSqlParts {
   readonly trailer: (column: ColumnDesign) => string;
   /** The default as the dialect writes it; the expression as given when absent. */
   readonly defaultSql?: (column: ColumnDesign) => string;
+  /** Text right after the type, such as a collation; none when absent. */
+  readonly afterType?: (column: ColumnDesign) => string;
+  /** The clause of a computed column, which takes the place of numbering and default. */
+  readonly computed?: (column: ColumnDesign) => string;
 }
 
-/** `"name" type(len) [auto] [NOT NULL] [DEFAULT …] [trailer]`. */
+/** `"name" type(len) [collation] [auto | computed] [NOT NULL] [DEFAULT …] [trailer]`. */
 export function columnSql(column: ColumnDesign, parts: ColumnSqlParts): string {
   const pieces = [parts.quote(column.name.trim()), composeType(column.type, column.length)];
-  const auto = column.autoIncrement ? parts.autoIncrement(column) : '';
+  const afterType = parts.afterType?.(column) ?? '';
+  if (afterType !== '') {
+    pieces.push(afterType);
+  }
+  const computed = column.generated === undefined ? '' : (parts.computed?.(column) ?? '');
+  const auto = column.autoIncrement && computed === '' ? parts.autoIncrement(column) : computed;
   if (auto !== '') {
     pieces.push(auto);
   }
@@ -31,7 +40,7 @@ export function columnSql(column: ColumnDesign, parts: ColumnSqlParts): string {
   if (!column.nullable || column.primaryKey) {
     pieces.push('NOT NULL');
   }
-  if (column.defaultValue.trim() !== '') {
+  if (computed === '' && column.defaultValue.trim() !== '') {
     pieces.push(`DEFAULT ${parts.defaultSql?.(column) ?? column.defaultValue.trim()}`);
   }
   const trailer = parts.trailer(column);

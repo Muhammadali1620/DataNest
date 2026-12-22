@@ -2,7 +2,7 @@
 // a TableDesign (what the user may change) and a TableBackground (what the designer
 // keeps intact and shows as is).
 
-import type { IndexInfo, TableRef, TableStructure } from '../core/model/objects';
+import type { ColumnAttributes, IndexInfo, TableRef, TableStructure } from '../core/model/objects';
 import {
   type ColumnDesign,
   type ForeignKeyDesign,
@@ -60,11 +60,15 @@ function sqliteExtras(structure: TableStructure): Pick<TableBackground, 'checks'
 export function designFromStructure(table: TableRef, structure: TableStructure): LoadedTable {
   const columns: ColumnDesign[] = [];
   const generatedColumns: string[] = [];
+  const columnAttributes = new Map<string, ColumnAttributes>();
   const idByName = new Map<string, string>();
   structure.columns.forEach((column, position) => {
-    if (column.generated) {
+    if (column.generated && column.generation === undefined) {
       generatedColumns.push(column.name);
       return;
+    }
+    if (column.attributes !== undefined) {
+      columnAttributes.set(column.name, column.attributes);
     }
     const id = `col-${position + 1}`;
     const primaryKey = structure.primaryKey.includes(column.name);
@@ -81,11 +85,12 @@ export function designFromStructure(table: TableRef, structure: TableStructure):
       autoIncrement: column.autoIncrement,
       primaryKey,
       comment: column.comment ?? '',
+      ...(column.generation === undefined ? {} : { generated: { ...column.generation } }),
     });
   });
 
   const indexes: IndexDesign[] = [];
-  const fixedIndexes: { name: string; description: string }[] = [];
+  const fixedIndexes: { name: string; description: string; columns: readonly string[] }[] = [];
   const constraintIndexes: string[] = [];
   for (const index of structure.indexes) {
     if (index.primary) {
@@ -100,7 +105,7 @@ export function designFromStructure(table: TableRef, structure: TableStructure):
       (index.method === undefined || PLAIN_METHODS.has(index.method.toLowerCase())) &&
       ids.every((id) => id !== undefined);
     if (!plain) {
-      fixedIndexes.push({ name: index.name, description: describe(index) });
+      fixedIndexes.push({ name: index.name, description: describe(index), columns: index.columns });
       continue;
     }
     indexes.push({
@@ -151,8 +156,10 @@ export function designFromStructure(table: TableRef, structure: TableStructure):
       columns,
       indexes,
       foreignKeys,
+      ...(structure.options === undefined ? {} : { options: { ...structure.options } }),
     },
     background: {
+      ...(columnAttributes.size === 0 ? {} : { columnAttributes }),
       ...(structure.primaryKeyName === undefined
         ? {}
         : { primaryKeyName: structure.primaryKeyName }),

@@ -6,7 +6,7 @@
 
 import { errorMessage } from '../../core/errors';
 import type { ObjectScope, TableRef } from '../../core/model/objects';
-import type { Dialect } from '../../drivers/driver';
+import type { AlterNote, Dialect } from '../../drivers/driver';
 import type { DriverId } from '../../shared/connection';
 import type { TableDesign } from '../../shared/table-design';
 import { commentLine, orderViews, scriptStatement } from '../dump-script';
@@ -180,14 +180,7 @@ function alterTable(item: TableItem, input: MigrationInput): Part {
       target.loaded.background,
     );
     return {
-      comments: [
-        ...notes,
-        ...plan.notes.map((note) =>
-          note === 'rebuild'
-            ? `${item.name} is copied into a new table: slow on big tables`
-            : `${item.name}: the column order is not changed`,
-        ),
-      ],
+      comments: [...notes, ...plan.notes.map((note) => `${item.name}${NOTE_TEXTS[note]}`)],
       statements: [...plan.statements],
     };
   } catch (error) {
@@ -197,6 +190,14 @@ function alterTable(item: TableItem, input: MigrationInput): Part {
     };
   }
 }
+
+const NOTE_TEXTS: Readonly<Record<AlterNote, string>> = {
+  rebuild: ' is copied into a new table: slow on big tables',
+  'order-ignored': ': the column order is not changed',
+  'table-rewrite': ' is written anew: slow on big tables, and it may stay locked meanwhile',
+  'engine-limits': ': the new engine has no transactions and no foreign keys',
+  'values-replaced': ': a column that becomes computed, or stops being, loses its values',
+};
 
 /** A statement the dialect refuses becomes a comment that says why. */
 function guarded(make: () => readonly string[]): Part {
@@ -249,7 +250,11 @@ function topological<T>(items: readonly T[], needs: (item: T) => T[]): T[] {
   return ordered;
 }
 
-function withoutOriginals(design: TableDesign): TableDesign {
+/**
+ * A new table for the target. Engine and collation stay with the source: the two servers
+ * may not know each other's (MySQL 8 and MariaDB do not).
+ */
+function withoutOriginals({ options: _options, ...design }: TableDesign): TableDesign {
   return {
     ...design,
     columns: design.columns.map(({ original: _original, ...column }) => column),

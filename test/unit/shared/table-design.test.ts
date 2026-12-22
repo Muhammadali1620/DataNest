@@ -434,3 +434,40 @@ describe('newTableDesign for Oracle (V6.4)', () => {
     expect(designProblems(design, 'oracle')).toEqual([]);
   });
 });
+
+describe('computed columns and table properties (V17)', () => {
+  const problemsOf = (design: Partial<TableDesign>) =>
+    designProblems({ ...newTableDesign('mysql', 't'), ...design }, 'mysql');
+
+  it('asks for the expression of a computed column', () => {
+    const computed = (expression: string) =>
+      problemsOf({ columns: [column({ generated: { expression, stored: false } })] });
+    expect(computed(' ')).toEqual([{ kind: 'expression', column: 'c1' }]);
+    expect(computed('a + 1')).toEqual([]);
+  });
+
+  it('lets only names and digits into the properties, which are written without quotes', () => {
+    const options = { engine: '', collation: '', rowFormat: '', autoIncrement: '' };
+    expect(problemsOf({ options })).toEqual([]);
+    expect(problemsOf({ options: { ...options, engine: 'InnoDB', autoIncrement: '12' } })).toEqual(
+      [],
+    );
+    for (const option of ['engine', 'collation', 'rowFormat'] as const) {
+      expect(problemsOf({ options: { ...options, [option]: 'x; DROP TABLE t' } })).toEqual([
+        { kind: 'table-option', option },
+      ]);
+    }
+    for (const autoIncrement of ['-1', '1.5', 'x']) {
+      expect(problemsOf({ options: { ...options, autoIncrement } })).toEqual([
+        { kind: 'table-option', option: 'autoIncrement' },
+      ]);
+    }
+  });
+
+  it('keeps a comment that follows the type behind the length (MariaDB COMPRESSED)', () => {
+    const full = 'varchar(300) /*M!100301 COMPRESSED*/';
+    const { type, length } = splitType(full);
+    expect(length).toBe('300');
+    expect(composeType(type, length)).toBe(full);
+  });
+});

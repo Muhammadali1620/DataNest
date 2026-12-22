@@ -66,6 +66,14 @@ describe('ManagedSession', () => {
     expect(inner.closeCount).toBe(1);
   });
 
+  it('reports a lost link from a cancel and rethrows the error', async () => {
+    const inner = fake();
+    inner.cancel = () => Promise.reject(linkLostError());
+    const { session, lost } = managed(inner);
+    await expect(session.cancel()).rejects.toMatchObject({ code: 'connection-failed' });
+    expect(lost).toHaveBeenCalledTimes(1);
+  });
+
   describe('metadata', () => {
     it('passes readers through', async () => {
       const inner = fake();
@@ -99,6 +107,22 @@ describe('ManagedSession', () => {
       inner.metadata.tableStats = () => Promise.reject(linkLostError());
       const { session, lost } = managed(inner);
       await expect(session.metadata.tableStats?.({})).rejects.toMatchObject({
+        code: 'connection-failed',
+      });
+      expect(lost).toHaveBeenCalledTimes(1);
+    });
+
+    it('passes the table options of a server through only where the driver has them (V17.3)', async () => {
+      const without = managed(fake()).session;
+      expect(without.metadata.tableOptionChoices === undefined).toBe(true);
+      const choices = { engines: ['InnoDB'], collations: ['utf8mb4_bin'], computedNotNull: true };
+      const inner = fake();
+      inner.metadata.tableOptionChoices = () => Promise.resolve(choices);
+      expect(await managed(inner).session.metadata.tableOptionChoices?.()).toEqual(choices);
+
+      inner.metadata.tableOptionChoices = () => Promise.reject(linkLostError());
+      const { session, lost } = managed(inner);
+      await expect(session.metadata.tableOptionChoices?.()).rejects.toMatchObject({
         code: 'connection-failed',
       });
       expect(lost).toHaveBeenCalledTimes(1);

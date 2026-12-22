@@ -5,17 +5,19 @@
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import type { TableRef } from '../../../src/core/model/objects';
 import type { AlterPlan, Driver, Session } from '../../../src/drivers/driver';
 import { driver as mysqlDriver } from '../../../src/drivers/mysql';
 import { driver as postgresDriver } from '../../../src/drivers/postgres';
 import { createSqliteDriver } from '../../../src/drivers/sqlite';
+import { checkPlanFor } from '../../../src/services/table-checks';
 import { designFromStructure, type LoadedTable } from '../../../src/services/table-structure';
 import type { DriverId, ResolvedConnectionConfig } from '../../../src/shared/connection';
 import {
   type ColumnDesign,
   composeType,
+  DEFAULT_TABLE_OPTIONS,
   designProblems,
   type TableDesign,
 } from '../../../src/shared/table-design';
@@ -257,6 +259,198 @@ describe.each(['mysql', 'mariadb'] as const)('ALTER on %s', (serverId) => {
       'id',
       'customer_id',
     ]);
+  });
+});
+
+describe.each(['mysql', 'mariadb'] as const)('ALTER on %s: nothing is lost (V17)', (serverId) => {
+  let session: Session;
+  const database = testDatabase(serverId).database;
+  const table = { database, name: 'alter_keep' };
+  const maria = serverId === 'mariadb';
+
+  const detail = async (name: string) =>
+    (await session.metadata.describeTable(table)).columns.find((column) => column.name === name);
+
+  beforeEach(async () => {
+    session = await mysqlDriver.openSession(serverConfig(serverId, 'mysql'));
+    await runAll(session, 'DROP TABLE IF EXISTS alter_keep');
+    await runAll(
+      session,
+      `CREATE TABLE alter_keep (
+         id INT AUTO_INCREMENT PRIMARY KEY,
+         code VARCHAR(20) CHARACTER SET latin1 COLLATE latin1_bin INVISIBLE,
+         doc JSON,
+         place POINT NOT NULL ${maria ? '' : 'SRID 4326'},
+         price INT ${maria ? 'CHECK (price > 0)' : ''},
+         label VARCHAR(50) GENERATED ALWAYS AS (CONCAT(code, ' it''s ', price)) VIRTUAL,
+         twice INT GENERATED ALWAYS AS (price * 2) VIRTUAL,
+         body TEXT,
+         made VARCHAR(40) DEFAULT (CONCAT('a', 'b')),
+         KEY ix_twice (twice),
+         KEY ix_body (body(10), price DESC)
+       ) COLLATE = utf8mb4_unicode_ci`,
+    );
+    await runAll(
+      session,
+      "INSERT INTO alter_keep (code, doc, place, price) VALUES ('A', '{\"a\": 1}', ST_GeomFromText('POINT(1 2)', 4326), 5)",
+    );
+  });
+
+  afterEach(async () => {
+    await runAll(session, 'DROP TABLE IF EXISTS alter_keep');
+    await session.close();
+  });
+
+  it('keeps collation, INVISIBLE, SRID, checks and expressions when only comments change', async () => {
+    const before = (await session.metadata.describeTable(table)).columns;
+    const { reloaded } = await apply(session, mysqlDriver, table, (design) => ({
+      ...design,
+      columns: design.columns.map((column) => ({ ...column, comment: `about ${column.name}` })),
+    }));
+    const after = (await session.metadata.describeTable(table)).columns;
+    expect(after.map(({ comment: _comment, ...column }) => column)).toEqual(before);
+    expect(after.every((column) => column.comment === `about ${column.name}`)).toBe(true);
+    expect(after.find((column) => column.name === 'code')?.attributes).toMatchObject({
+      collation: 'latin1_bin',
+      invisible: true,
+    });
+    expect(reloaded.background.fixedIndexes.map((index) => index.columns)).toEqual([
+      ['body(10)', 'price DESC'],
+    ]);
+    const rows = await runAll(session, 'SELECT code, label, twice FROM alter_keep');
+    expect(rows.rows).toEqual([['A', "A it's 5", 10]]);
+  });
+
+  it('renames a column with its attributes', async () => {
+    await runAll(session, 'ALTER TABLE alter_keep DROP COLUMN label');
+    await apply(session, mysqlDriver, table, (design) => edit(design, 'code', { name: 'sku' }));
+    expect((await detail('sku'))?.attributes).toMatchObject({ collation: 'latin1_bin' });
+    await apply(session, mysqlDriver, table, (design) => edit(design, 'doc', { name: 'json' }));
+    if (maria) {
+      expect((await detail('json'))?.attributes?.check).toBe('json_valid(`json`)');
+    }
+  });
+
+  it('adds, changes, stores and frees a computed column', async () => {
+    await apply(session, mysqlDriver, table, (design) => ({
+      ...design,
+      columns: [
+        ...design.columns,
+        col('total', { generated: { expression: "price * 3 + length('it''s')", stored: false } }),
+      ],
+    }));
+    const total = async () =>
+      (await runAll(session, 'SELECT total, twice FROM alter_keep')).rows[0];
+    expect(await total()).toEqual([19, 10]);
+    await apply(session, mysqlDriver, table, (design) =>
+      edit(design, 'total', { generated: { expression: 'price * 4', stored: false } }),
+    );
+    expect(await total()).toEqual([20, 10]);
+    // VIRTUAL to STORED is a new column in the same place, with its index.
+    const { reloaded } = await apply(session, mysqlDriver, table, (design) =>
+      edit(design, 'twice', { generated: { expression: 'price * 2', stored: true } }),
+    );
+    expect(reloaded.design.columns.map((column) => column.name).indexOf('twice')).toBe(6);
+    expect(reloaded.design.indexes.map((index) => index.name)).toContain('ix_twice');
+    expect((await detail('twice'))?.generation?.stored).toBe(true);
+    expect(await total()).toEqual([20, 10]);
+    // A stored column becomes an ordinary one and keeps what it holds.
+    await apply(session, mysqlDriver, table, (design) => ({
+      ...design,
+      columns: design.columns.map((column) => {
+        const { generated: _generated, ...plain } = column;
+        return column.name === 'twice' ? plain : column;
+      }),
+    }));
+    expect((await detail('twice'))?.generated).toBe(false);
+    expect(await total()).toEqual([20, 10]);
+    await apply(session, mysqlDriver, table, (design) => ({
+      ...design,
+      columns: design.columns.filter((column) => column.name !== 'total'),
+    }));
+    expect(await detail('total')).toBeUndefined();
+  });
+
+  it('changes the engine, the collation, the row format and the next number', async () => {
+    const { reloaded } = await apply(session, mysqlDriver, table, (design) => ({
+      ...design,
+      options: {
+        engine: 'InnoDB',
+        collation: 'utf8mb4_bin',
+        rowFormat: 'COMPACT',
+        autoIncrement: '500',
+      },
+    }));
+    expect(reloaded.design.options).toEqual({
+      engine: 'InnoDB',
+      collation: 'utf8mb4_bin',
+      rowFormat: 'COMPACT',
+      autoIncrement: '500',
+    });
+    // The columns that were there keep their own collation until they are converted.
+    expect((await detail('body'))?.attributes?.collation).toBe('utf8mb4_unicode_ci');
+    await apply(session, mysqlDriver, table, (design) => edit(design, 'body', { comment: 'x' }));
+    expect((await detail('body'))?.attributes?.collation).toBe('utf8mb4_unicode_ci');
+    const loaded = await load(session, table);
+    const plan = mysqlDriver.dialect.ddl.alterTable(
+      table,
+      loaded.design,
+      {
+        ...loaded.design,
+        options: { ...DEFAULT_TABLE_OPTIONS, ...loaded.design.options, convertColumns: true },
+      },
+      loaded.background,
+    );
+    for (const statement of plan.statements) {
+      await runAll(session, statement);
+    }
+    expect((await detail('body'))?.attributes?.collation).toBe('utf8mb4_bin');
+    expect((await detail('code'))?.attributes?.collation).toBe('utf8mb4_bin');
+  });
+
+  it('moves a table to an engine without transactions and back', async () => {
+    const to = async (engine: string) => {
+      const { plan, reloaded } = await apply(session, mysqlDriver, table, (design) => ({
+        ...design,
+        options: { ...DEFAULT_TABLE_OPTIONS, ...design.options, engine },
+      }));
+      return { notes: plan.notes, engine: reloaded.design.options?.engine };
+    };
+    // MyISAM takes neither an SRID nor, on every server, computed columns and descending keys.
+    await runAll(
+      session,
+      'ALTER TABLE alter_keep DROP INDEX ix_twice, DROP INDEX ix_body, DROP COLUMN label, DROP COLUMN twice, DROP COLUMN place',
+    );
+    expect(await to('MyISAM')).toEqual({
+      notes: ['table-rewrite', 'engine-limits'],
+      engine: 'MyISAM',
+    });
+    expect(await to('InnoDB')).toEqual({ notes: ['table-rewrite'], engine: 'InnoDB' });
+  });
+
+  it('offers engines and collations to pick from', async () => {
+    const choices = await session.metadata.tableOptionChoices?.();
+    expect(choices?.engines[0]).toBe('InnoDB');
+    expect(choices?.engines).not.toContain('PERFORMANCE_SCHEMA');
+    expect(choices?.collations).toEqual(expect.arrayContaining(['utf8mb4_bin', 'latin1_bin']));
+    expect(choices?.computedNotNull).toBe(!maria);
+  });
+
+  it('drops a check written in a column', async () => {
+    if (!maria) {
+      return;
+    }
+    const structure = await session.metadata.describeTable(table);
+    for (const name of ['price', 'doc']) {
+      const { statements } = checkPlanFor(mysqlDriver.dialect, table, structure, {
+        action: 'drop',
+        name,
+      });
+      for (const statement of statements) {
+        await runAll(session, statement);
+      }
+    }
+    expect((await session.metadata.describeTable(table)).checks).toEqual([]);
   });
 });
 

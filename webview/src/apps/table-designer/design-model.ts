@@ -2,12 +2,14 @@
 // component only assigns and never mutates what it renders.
 
 import type { DriverId } from '../../../../src/shared/connection';
-import type {
-  ColumnDesign,
-  DesignProblem,
-  ForeignKeyDesign,
-  IndexDesign,
-  TableDesign,
+import {
+  type ColumnDesign,
+  DEFAULT_TABLE_OPTIONS,
+  type DesignProblem,
+  type ForeignKeyDesign,
+  type IndexDesign,
+  type TableDesign,
+  type TableOptionsDesign,
 } from '../../../../src/shared/table-design';
 import type { MessageKey } from '../../l10n/en';
 
@@ -122,6 +124,56 @@ export function updateColumn(
       return next;
     }),
   };
+}
+
+/** How a column gets its value: the choice next to its default or expression. */
+export type ValueKind = 'default' | 'virtual' | 'stored';
+
+export function valueKind(column: ColumnDesign): ValueKind {
+  return column.generated === undefined
+    ? 'default'
+    : column.generated.stored
+      ? 'stored'
+      : 'virtual';
+}
+
+/**
+ * Makes a column computed or ordinary again. The expression survives a change between
+ * virtual and stored; a computed column on MariaDB cannot be NOT NULL.
+ */
+export function setValueKind(
+  design: TableDesign,
+  id: string,
+  kind: ValueKind,
+  computedNotNull: boolean,
+): TableDesign {
+  return {
+    ...design,
+    columns: design.columns.map((column) => {
+      if (column.id !== id || valueKind(column) === kind) {
+        return column;
+      }
+      const { generated, ...rest } = column;
+      if (kind === 'default') {
+        return rest;
+      }
+      return {
+        ...rest,
+        defaultValue: '',
+        autoIncrement: false,
+        nullable: computedNotNull ? column.nullable : true,
+        generated: { expression: generated?.expression ?? '', stored: kind === 'stored' },
+      };
+    }),
+  };
+}
+
+/** Changes one property of the table. */
+export function updateOptions(
+  design: TableDesign,
+  patch: Partial<TableOptionsDesign>,
+): TableDesign {
+  return { ...design, options: { ...DEFAULT_TABLE_OPTIONS, ...design.options, ...patch } };
 }
 
 /** The next free number for a generated name or id with this prefix. */
@@ -250,6 +302,12 @@ export function problemMessage(problem: DesignProblem): MessageKey {
       return 'designer.problem.keyTarget';
     case 'key-target-columns':
       return 'designer.problem.keyTargetColumns';
+    case 'expression':
+      return 'designer.problem.expression';
+    case 'table-option':
+      return problem.option === 'autoIncrement'
+        ? 'designer.problem.optionNumber'
+        : 'designer.problem.optionName';
     case 'auto-increment':
       switch (problem.reason) {
         case 'type':

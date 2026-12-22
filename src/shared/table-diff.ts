@@ -2,6 +2,7 @@
 // wants. Columns, indexes and keys are matched by id, never by name, so a rename
 // is a rename and not a drop plus an add. The dialects turn this into ALTER.
 
+import type { TableOptions } from '../core/model/objects';
 import {
   type ColumnDesign,
   composeType,
@@ -20,6 +21,8 @@ export interface ColumnChange {
   readonly defaultValue: boolean;
   readonly autoIncrement: boolean;
   readonly comment: boolean;
+  /** Became computed, stopped being so, or is computed another way. */
+  readonly generated: boolean;
 }
 
 export interface TableDiff {
@@ -40,6 +43,32 @@ export interface TableDiff {
   readonly addedIndexes: readonly IndexDesign[];
   readonly droppedKeys: readonly ForeignKeyDesign[];
   readonly addedKeys: readonly ForeignKeyDesign[];
+  /** Table properties that changed; empty where the design has none. */
+  readonly options: readonly (keyof TableOptions)[];
+  /** The text columns are to be rewritten in the table's collation. */
+  readonly convertColumns: boolean;
+}
+
+const OPTION_NAMES = ['engine', 'collation', 'rowFormat', 'autoIncrement'] as const;
+
+/** An emptied field leaves the property alone, but an emptied row format resets it. */
+function changedOptions(before: TableDesign, after: TableDesign): (keyof TableOptions)[] {
+  const old = before.options;
+  const next = after.options;
+  if (old === undefined || next === undefined) {
+    return [];
+  }
+  return OPTION_NAMES.filter((name) => {
+    const value = next[name].trim().toLowerCase();
+    return value !== old[name].trim().toLowerCase() && (value !== '' || name === 'rowFormat');
+  });
+}
+
+function sameGenerated(a: ColumnDesign, b: ColumnDesign): boolean {
+  return (
+    a.generated?.expression.trim() === b.generated?.expression.trim() &&
+    a.generated?.stored === b.generated?.stored
+  );
 }
 
 /** Types compare without case and extra spaces: `VARCHAR(10)` is `varchar(10)`. */
@@ -60,6 +89,7 @@ function columnChange(before: ColumnDesign, after: ColumnDesign): ColumnChange |
     defaultValue: before.defaultValue.trim() !== after.defaultValue.trim(),
     autoIncrement: before.autoIncrement !== after.autoIncrement,
     comment: before.comment !== after.comment,
+    generated: !sameGenerated(before, after),
   };
   const any =
     change.renamed ||
@@ -67,7 +97,8 @@ function columnChange(before: ColumnDesign, after: ColumnDesign): ColumnChange |
     change.nullable ||
     change.defaultValue ||
     change.autoIncrement ||
-    change.comment;
+    change.comment ||
+    change.generated;
   return any ? change : undefined;
 }
 
@@ -145,6 +176,8 @@ export function diffTables(before: TableDesign, after: TableDesign): TableDiff {
     addedIndexes: indexes.added,
     droppedKeys: keys.dropped,
     addedKeys: keys.added,
+    options: changedOptions(before, after),
+    convertColumns: after.options?.convertColumns === true,
   };
 }
 
@@ -161,6 +194,8 @@ export function isEmptyDiff(diff: TableDiff): boolean {
     diff.droppedIndexes.length === 0 &&
     diff.addedIndexes.length === 0 &&
     diff.droppedKeys.length === 0 &&
-    diff.addedKeys.length === 0
+    diff.addedKeys.length === 0 &&
+    diff.options.length === 0 &&
+    !diff.convertColumns
   );
 }

@@ -313,3 +313,39 @@ describe('designFromStructure: what a SQLite rebuild carries', () => {
     expect(plain.background.tableOptions).toBeUndefined();
   });
 });
+
+describe('designFromStructure: MySQL extras (V17)', () => {
+  it('edits a computed column whose expression is known, with an index over it', () => {
+    const { design, background } = designFromStructure(
+      { name: 't' },
+      {
+        columns: [
+          {
+            name: 'v',
+            dataType: 'int',
+            nullable: true,
+            autoIncrement: false,
+            generated: true,
+            generation: { expression: 'a * 2', stored: true },
+            attributes: { invisible: true },
+          },
+        ],
+        primaryKey: [],
+        indexes: [
+          { name: 'iv', columns: ['v'], unique: false, primary: false, method: 'BTREE' },
+          { name: 'ip', columns: ['v(3)'], unique: false, primary: false, method: 'BTREE' },
+        ],
+        foreignKeys: [],
+        options: { engine: 'X', collation: 'y', rowFormat: '', autoIncrement: '' },
+      },
+    );
+    expect(design.columns[0]?.generated).toEqual({ expression: 'a * 2', stored: true });
+    expect(design.options?.engine).toBe('X');
+    expect(design.indexes.map((index) => index.name)).toEqual(['iv']);
+    expect(background.generatedColumns).toEqual([]);
+    expect(background.columnAttributes?.get('v')).toEqual({ invisible: true });
+    expect(background.fixedIndexes).toEqual([
+      { name: 'ip', description: 'BTREE (v(3))', columns: ['v(3)'] },
+    ]);
+  });
+});

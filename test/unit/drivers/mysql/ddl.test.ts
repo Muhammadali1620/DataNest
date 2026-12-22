@@ -1,6 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import { mysqlDialect } from '../../../../src/drivers/mysql/dialect';
-import { newTableDesign, type TableDesign } from '../../../../src/shared/table-design';
+import {
+  newTableDesign,
+  NO_BACKGROUND,
+  type TableDesign,
+} from '../../../../src/shared/table-design';
 
 const { ddl } = mysqlDialect;
 const table = { database: 'shop', name: 'orders' };
@@ -137,5 +141,43 @@ describe('mysql ddl', () => {
       });
       expect(sql).toContain('REFERENCES `crm`.`parents` (`id`)');
     });
+  });
+});
+
+describe('mysql createTable: properties and what a copy keeps', () => {
+  const { ddl } = mysqlDialect;
+  const design = newTableDesign('mysql', 'orders');
+
+  it('writes the picked properties before the comment', () => {
+    const [sql] = ddl.createTable(
+      { database: 'shop', name: 'orders' },
+      {
+        ...design,
+        comment: 'c',
+        options: {
+          engine: 'Aria',
+          collation: 'utf8mb4_bin',
+          rowFormat: 'PAGE',
+          autoIncrement: '10',
+        },
+      },
+    );
+    expect(sql?.split('\n').at(-1)).toBe(
+      ") ENGINE = Aria AUTO_INCREMENT = 10 COLLATE = utf8mb4_bin ROW_FORMAT = PAGE COMMENT = 'c'",
+    );
+  });
+
+  it('writes none for a design that leaves them to the server', () => {
+    const [sql] = ddl.createTable({ name: 'orders' }, design);
+    expect(sql?.endsWith('\n)')).toBe(true);
+  });
+
+  it('keeps the attributes of a copied table, by the stored name of the column', () => {
+    const [sql] = ddl.createTable(
+      { name: 'orders' },
+      { ...design, columns: design.columns.map((c) => ({ ...c, original: 'old_id' })) },
+      { ...NO_BACKGROUND, columnAttributes: new Map([['old_id', { invisible: true }]]) },
+    );
+    expect(sql).toContain('`id` int AUTO_INCREMENT NOT NULL INVISIBLE');
   });
 });

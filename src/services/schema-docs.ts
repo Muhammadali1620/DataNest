@@ -122,7 +122,9 @@ function tableSection(
   lines.push('| Column | Type | Null | Default | Key | Comment |', '|---|---|---|---|---|---|');
   for (const column of structure.columns) {
     const value = column.generated
-      ? 'computed'
+      ? column.generation === undefined
+        ? 'computed'
+        : `computed: ${code(column.generation.expression)}`
       : column.autoIncrement
         ? 'auto increment'
         : column.defaultExpression === undefined

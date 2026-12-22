@@ -27,6 +27,7 @@
   import { problemPlace } from './design-model';
   import ForeignKeysEditor from './ForeignKeysEditor.svelte';
   import IndexesEditor from './IndexesEditor.svelte';
+  import TableOptions from './TableOptions.svelte';
   import TriggersPanel from './TriggersPanel.svelte';
 
   interface Props {
@@ -50,6 +51,14 @@
       { id: 'checks', label: 'designer.tabChecks', icon: 'checklist', tone: 'green' },
       { id: 'sql', label: 'designer.tabSql', icon: 'code', tone: 'purple' },
     ];
+
+  const NOTE_TEXTS: Readonly<Record<DesignPreview['notes'][number], MessageKey>> = {
+    rebuild: 'designer.note.rebuild',
+    'order-ignored': 'designer.note.orderIgnored',
+    'table-rewrite': 'designer.note.tableRewrite',
+    'engine-limits': 'designer.note.engineLimits',
+    'values-replaced': 'designer.note.valuesReplaced',
+  };
 
   const SAVE_MODIFIER = navigator.userAgent.includes('Mac') ? '⌘' : 'Ctrl';
 
@@ -522,6 +531,17 @@
           {/if}
         </div>
 
+        {#if designerState.features.tableOptions !== undefined && design.options !== undefined}
+          <TableOptions
+            {design}
+            choices={designerState.features.tableOptions}
+            {problems}
+            {editing}
+            {t}
+            onchange={setColumns}
+          />
+        {/if}
+
         {#if designerState.kept.columns.length > 0}
           <p class="notice info">
             <Icon name="info" /><span
@@ -677,9 +697,7 @@
                 {#each notes as note (note)}
                   <p class="notice warning" role="note">
                     <Icon name="warning" /><span
-                      >{note === 'rebuild'
-                        ? t('designer.note.rebuild')
-                        : t('designer.note.orderIgnored')}</span
+                      >{t(NOTE_TEXTS[note])}</span
                     >
                   </p>
                 {/each}

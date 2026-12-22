@@ -25,7 +25,7 @@ export const sqliteDdl: SchemaDdl = {
   },
   alterTable: (table, before, after, background) =>
     sqliteAlterTable(table, before, after, background),
-  createTable: sqliteCreateTable,
+  createTable: (table, design) => sqliteCreateTable(table, design),
   changeCheck: sqliteChangeCheck,
 
   dropRelation: (table, kind) => `DROP ${kind === 'table' ? 'TABLE' : 'VIEW'} ${quoteTable(table)}`,

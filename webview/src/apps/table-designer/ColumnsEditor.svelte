@@ -17,7 +17,10 @@
     moveColumn,
     problemMessage,
     removeColumn,
+    setValueKind,
     updateColumn,
+    type ValueKind,
+    valueKind,
   } from './design-model';
 
   interface Props {
@@ -66,9 +69,21 @@
    */
   function visibleProblems(id: string): DesignProblem[] {
     return columnProblems(problems, id).filter(
-      (problem) => showProblems || (problem.kind !== 'column-name' && problem.kind !== 'column-type'),
+      (problem) =>
+        showProblems ||
+        (problem.kind !== 'column-name' &&
+          problem.kind !== 'column-type' &&
+          problem.kind !== 'expression'),
     );
   }
+
+  const VALUE_KINDS: readonly { readonly id: ValueKind; readonly label: MessageKey }[] = [
+    { id: 'default', label: 'designer.value.default' },
+    { id: 'virtual', label: 'designer.value.virtual' },
+    { id: 'stored', label: 'designer.value.stored' },
+  ];
+  /** MariaDB has no NOT NULL for a computed column. */
+  const computedNotNull = $derived(features.tableOptions?.computedNotNull !== false);
 
   const listId = 'designer-types';
   /** Every column of the table: the problems row spans them all. */
@@ -92,8 +107,13 @@
           <span class="head-hint">{t('designer.col.length')}<Icon name="info" size={12} /></span>
         </th>
         <th class="flag" title={t('designer.col.notNullHint')}>{t('designer.col.notNull')}</th>
-        <th title={t('designer.defaultHint')}>
-          <span class="head-hint">{t('designer.col.default')}<Icon name="info" size={12} /></span>
+        <th title={t(features.computedColumns ? 'designer.valueHint' : 'designer.defaultHint')}>
+          <span class="head-hint"
+            >{t(features.computedColumns ? 'designer.col.value' : 'designer.col.default')}<Icon
+              name="info"
+              size={12}
+            /></span
+          >
         </th>
         <th class="flag" title={t('designer.col.primaryKeyHint')}>{t('designer.col.primaryKey')}</th>
         {#if features.autoIncrement}
@@ -205,7 +225,7 @@
             <input
               type="checkbox"
               checked={!column.nullable}
-              disabled={column.primaryKey}
+              disabled={column.primaryKey || (column.generated !== undefined && !computedNotNull)}
               aria-label={cell('designer.col.notNull', column, index)}
               onchange={(event) => {
                 update(column.id, { nullable: !event.currentTarget.checked });
@@ -213,18 +233,62 @@
             />
           </td>
           <td>
-            <input
-              class="control focus-hint"
-              value={column.defaultValue}
-              maxlength={DESIGN_LIMITS.defaultValue}
-              placeholder={t('designer.defaultHint')}
-              aria-label={cell('designer.col.default', column, index)}
-              autocomplete="off"
-              spellcheck="false"
-              oninput={(event) => {
-                update(column.id, { defaultValue: event.currentTarget.value });
-              }}
-            />
+            <div class="value">
+              {#if features.computedColumns}
+                <select
+                  class="control kind"
+                  value={valueKind(column)}
+                  title={t('designer.valueHint')}
+                  aria-label={cell('designer.col.valueKind', column, index)}
+                  onchange={(event) => {
+                    onchange(
+                      setValueKind(
+                        design,
+                        column.id,
+                        event.currentTarget.value as ValueKind,
+                        computedNotNull,
+                      ),
+                    );
+                  }}
+                >
+                  {#each VALUE_KINDS as kind (kind.id)}
+                    <option value={kind.id}>{t(kind.label)}</option>
+                  {/each}
+                </select>
+              {/if}
+              {#if column.generated !== undefined}
+                {@const stored = column.generated.stored}
+                <input
+                  class="control expression"
+                  value={column.generated.expression}
+                  title={column.generated.expression}
+                  maxlength={DESIGN_LIMITS.expression}
+                  placeholder={t('designer.expressionHint')}
+                  aria-label={cell('designer.col.expression', column, index)}
+                  aria-invalid={own.some((p) => p.kind === 'expression')}
+                  autocomplete="off"
+                  spellcheck="false"
+                  oninput={(event) => {
+                    update(column.id, {
+                      generated: { expression: event.currentTarget.value, stored },
+                    });
+                  }}
+                />
+              {:else}
+                <input
+                  class="control focus-hint"
+                  value={column.defaultValue}
+                  maxlength={DESIGN_LIMITS.defaultValue}
+                  placeholder={t('designer.defaultHint')}
+                  aria-label={cell('designer.col.default', column, index)}
+                  autocomplete="off"
+                  spellcheck="false"
+                  oninput={(event) => {
+                    update(column.id, { defaultValue: event.currentTarget.value });
+                  }}
+                />
+              {/if}
+            </div>
           </td>
           <td class="flag">
             <input
@@ -241,6 +305,7 @@
               <input
                 type="checkbox"
                 checked={column.autoIncrement}
+                disabled={column.generated !== undefined}
                 aria-label={cell('designer.col.autoIncrement', column, index)}
                 aria-invalid={own.some((p) => p.kind === 'auto-increment')}
                 onchange={(event) => {
@@ -338,6 +403,22 @@
 
   td .control.short {
     min-width: 64px;
+  }
+
+  .value {
+    display: flex;
+    gap: 4px;
+  }
+
+  td .control.kind {
+    flex: none;
+    width: auto;
+    min-width: 88px;
+  }
+
+  td .control.expression {
+    min-width: 200px;
+    font-family: var(--dn-mono);
   }
 
   .name {

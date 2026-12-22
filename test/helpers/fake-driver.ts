@@ -13,6 +13,7 @@ import type {
   ObjectScope,
   TableInfo,
   TableRef,
+  TableOptionChoices,
   TableStats,
   TableStructure,
 } from '../../src/core/model/objects';
@@ -123,6 +124,7 @@ export class FakeMetadata implements MetadataReader {
   readonly calls: string[] = [];
   /** Set by a test to give the fake server statistics (V10.2.3); absent like SQLite's. */
   tableStats?: (scope: ObjectScope) => Promise<TableStats[]>;
+  tableOptionChoices?: () => Promise<TableOptionChoices>;
 
   listDatabases(): Promise<string[]> {
     return this.answer('listDatabases', this.databases);

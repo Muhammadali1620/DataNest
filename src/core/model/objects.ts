@@ -119,8 +119,48 @@ export interface ColumnDetail {
   readonly defaultExpression?: string;
   readonly autoIncrement: boolean;
   readonly comment?: string;
-  /** A computed column; the designer shows it but does not change it. */
+  /** A computed column. */
   readonly generated: boolean;
+  /**
+   * How the column is computed, where the designer can edit it (MySQL, MariaDB). Absent
+   * for a computed column elsewhere: it is shown and kept as it is.
+   */
+  readonly generation?: { readonly expression: string; readonly stored: boolean };
+  /** What the designer does not edit but must write again with the column (MySQL). */
+  readonly attributes?: ColumnAttributes;
+}
+
+/**
+ * Parts of a column the designer does not show. MySQL rewrites the whole column on any
+ * change, and whatever the statement leaves out is gone.
+ */
+export interface ColumnAttributes {
+  /** The collation of a text column; the character set follows from it. */
+  readonly collation?: string;
+  /** Left out of `SELECT *`. */
+  readonly invisible?: boolean;
+  /** The reference system a spatial column is tied to. */
+  readonly srid?: number;
+  /** MariaDB: the CHECK written in the column itself (a JSON column has one). */
+  readonly check?: string;
+}
+
+/** Properties of a MySQL or MariaDB table; an empty text is the server's own choice. */
+export interface TableOptions {
+  readonly engine: string;
+  readonly collation: string;
+  /** `DYNAMIC`, `COMPRESSED`, …; empty when the table does not set one. */
+  readonly rowFormat: string;
+  /** The next number AUTO_INCREMENT gives; empty for a table that numbers nothing. */
+  readonly autoIncrement: string;
+}
+
+/** What the server offers for `TableOptions`. */
+export interface TableOptionChoices {
+  readonly engines: readonly string[];
+  readonly collations: readonly string[];
+  /** A computed column may be NOT NULL (MySQL; MariaDB has no such syntax). */
+  readonly computedNotNull: boolean;
 }
 
 /** An index or trigger that a table rebuild must create again, as its original SQL (SQLite). */
@@ -135,6 +175,8 @@ export interface CheckConstraint {
   readonly name: string;
   /** The condition, as SQL; PostgreSQL prints it as `CHECK (…)` already. */
   readonly expression: string;
+  /** MariaDB: the check belongs to the column of this name, not to the table. */
+  readonly column?: string;
 }
 
 /** Everything the table designer reads about an existing table. */
@@ -148,6 +190,8 @@ export interface TableStructure {
   /** Every index, the primary key included. */
   readonly indexes: readonly IndexInfo[];
   readonly foreignKeys: readonly ForeignKey[];
+  /** Engine, collation and the like, where the designer edits them (MySQL, MariaDB). */
+  readonly options?: TableOptions;
   /** CHECK constraints, where the reader knows them (all but ClickHouse). */
   readonly checks?: readonly CheckConstraint[];
   /** SQLite: the CREATE TABLE text as stored, from which a check is added or dropped. */

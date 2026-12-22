@@ -2,16 +2,11 @@
 
 import type { ObjectRef, RelationKind, TableRef } from '../../core/model/objects';
 import type { SchemaDdl } from '../driver';
-import {
-  columnList,
-  columnSql,
-  createTableSql,
-  foreignKeySql,
-  primaryKeySql,
-} from '../common/design-sql';
+import { columnList, createTableSql, foreignKeySql, primaryKeySql } from '../common/design-sql';
 import { mysqlAlterTable } from './alter';
+import { mysqlChangeCheck } from './checks';
+import { mysqlColumnSql, mysqlOptionClauses } from './column';
 import { mysqlReplaceObject } from './replace';
-import { mysqlDefault } from './defaults';
 import { quoteIdentifier, quoteString, quoteTable } from './quote';
 
 const TYPES = [
@@ -64,16 +59,18 @@ export const mysqlDdl: SchemaDdl = {
     autoIncrement: true,
     foreignKeys: true,
     uniqueIndexes: true,
+    computedColumns: true,
+    tableOptions: true,
   },
   alterTable: mysqlAlterTable,
-  createTable: (table, design) => {
+  changeCheck: mysqlChangeCheck,
+  createTable: (table, design, background) => {
     const columns = design.columns.map((column) =>
-      columnSql(column, {
-        quote: quoteIdentifier,
-        autoIncrement: () => 'AUTO_INCREMENT',
-        trailer: (c) => (c.comment === '' ? '' : `COMMENT ${quoteString(c.comment)}`),
-        defaultSql: mysqlDefault,
-      }),
+      mysqlColumnSql(
+        column,
+        background?.columnAttributes?.get(column.original ?? column.name),
+        design.options?.collation,
+      ),
     );
     // MySQL keeps indexes and keys inside CREATE TABLE.
     const indexes = design.indexes.map(
@@ -92,12 +89,21 @@ export const mysqlDdl: SchemaDdl = {
         }),
       ),
     );
-    const comment = design.comment === '' ? '' : ` COMMENT = ${quoteString(design.comment)}`;
+    const options = [
+      ...mysqlOptionClauses(
+        design,
+        // A row format is written only when one was picked: nothing has to be reset here.
+        design.options?.rowFormat.trim() === ''
+          ? ['engine', 'autoIncrement', 'collation']
+          : ['engine', 'autoIncrement', 'collation', 'rowFormat'],
+      ),
+      ...(design.comment === '' ? [] : [`COMMENT = ${quoteString(design.comment)}`]),
+    ];
     return [
       createTableSql(
         quoteTable({ ...table, name: design.name.trim() }),
         [...columns, ...primaryKeySql(design, quoteIdentifier), ...indexes, ...keys],
-        comment,
+        options.map((option) => ` ${option}`).join(''),
       ),
     ];
   },

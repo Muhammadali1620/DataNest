@@ -182,6 +182,9 @@ export class SchemaCompareModel {
 function describeColumn(column: ColumnDesign): string {
   return [
     composeType(column.type, column.length),
+    column.generated === undefined
+      ? ''
+      : `AS (${column.generated.expression}) ${column.generated.stored ? 'STORED' : 'VIRTUAL'}`,
     column.nullable ? '' : 'NOT NULL',
     column.defaultValue === '' ? '' : `DEFAULT ${column.defaultValue}`,
     column.autoIncrement ? 'AUTO_INCREMENT' : '',

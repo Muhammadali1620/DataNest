@@ -53,7 +53,12 @@ export interface TableDesignerModelDeps {
   readonly metadata: () => Promise<
     Pick<
       MetadataReader,
-      'listTables' | 'listColumns' | 'describeTable' | 'listObjects' | 'getDefinition'
+      | 'listTables'
+      | 'listColumns'
+      | 'describeTable'
+      | 'listObjects'
+      | 'getDefinition'
+      | 'tableOptionChoices'
     >
   >;
   /** Opens SQL in a new editor on the table's connection and database. */
@@ -122,6 +127,8 @@ export class TableDesignerModel {
       uniqueIndexes: designer.uniqueIndexes,
       triggers: this.table !== undefined && triggersSupported(driver.id),
       checks: this.table !== undefined && checksSupported(driver.id),
+      computedColumns: designer.computedColumns === true,
+      ...(designer.tableOptions === true ? { tableOptions: await this.optionChoices() } : {}),
     };
     if (this.table === undefined) {
       return {
@@ -144,10 +151,32 @@ export class TableDesignerModel {
       ...(this.deps.tab === undefined ? {} : { tab: this.deps.tab }),
       design: loaded.design,
       kept: {
-        indexes: loaded.background.fixedIndexes.map((index) => ({ ...index })),
+        indexes: loaded.background.fixedIndexes.map(({ name, description }) => ({
+          name,
+          description,
+        })),
         columns: [...loaded.background.generatedColumns],
       },
     };
+  }
+
+  /** Lists to pick from; without them the fields still take a typed value. */
+  private async optionChoices(): Promise<
+    NonNullable<TableDesignerState['features']['tableOptions']>
+  > {
+    try {
+      const choices = await (await this.deps.metadata()).tableOptionChoices?.();
+      if (choices !== undefined) {
+        return {
+          engines: [...choices.engines],
+          collations: [...choices.collations],
+          computedNotNull: choices.computedNotNull,
+        };
+      }
+    } catch {
+      // A server that hides its lists does not stop the table from opening.
+    }
+    return { engines: [], collations: [], computedNotNull: true };
   }
 
   /**

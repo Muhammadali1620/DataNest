@@ -12,6 +12,7 @@ import type {
   ObjectScope,
   RelationKind,
   TableInfo,
+  TableOptionChoices,
   TableRef,
   TableStats,
   TableStructure,
@@ -24,7 +25,13 @@ export type AlterNote =
   /** PostgreSQL cannot move columns: the new order on the page is not applied. */
   | 'order-ignored'
   /** SQLite copies the table into a new one: slower on big tables. */
-  | 'rebuild';
+  | 'rebuild'
+  /** MySQL: the whole table is written anew and may stay locked meanwhile. */
+  | 'table-rewrite'
+  /** MySQL: the new engine has no transactions and no foreign keys. */
+  | 'engine-limits'
+  /** MySQL: a column turned into or out of a computed one is created again. */
+  | 'values-replaced';
 
 export interface AlterPlan {
   /** Statements in order; transactional dialects wrap them in BEGIN … COMMIT. */
@@ -92,7 +99,8 @@ export interface SchemaDdl {
    * the dialect keeps outside it (PostgreSQL comments). The design must be valid
    * (`designProblems` is empty); `table` gives the scope and the final name.
    */
-  createTable(table: TableRef, design: TableDesign): string[];
+  /** `background` comes along for a copy of an existing table on the same server. */
+  createTable(table: TableRef, design: TableDesign, background?: TableBackground): string[];
   /**
    * The statements that turn an existing table (`before`, as loaded) into `after`.
    * `table` names the table as it is now. Empty when nothing changed. Throws
@@ -106,7 +114,8 @@ export interface SchemaDdl {
   ): AlterPlan;
   /**
    * Adds or drops one CHECK where the database cannot do it with a plain ALTER TABLE
-   * (SQLite rebuilds the table). Absent: `ADD/DROP CONSTRAINT` is used.
+   * (SQLite rebuilds the table, MariaDB keeps some checks in the column). Absent, or
+   * undefined for this change: `ADD/DROP CONSTRAINT` is used.
    */
   changeCheck?(
     table: TableRef,
@@ -116,7 +125,7 @@ export interface SchemaDdl {
       readonly name: string;
       readonly expression?: string;
     },
-  ): AlterPlan;
+  ): AlterPlan | undefined;
   dropRelation(table: TableRef, kind: RelationKind): string;
   /** Renames within the same database or schema; `newName` is a bare name. */
   renameRelation(table: TableRef, kind: RelationKind, newName: string): string;
@@ -337,6 +346,8 @@ export interface MetadataReader {
   listIndexes(table: TableRef): Promise<IndexInfo[]>;
   /** The structure of an existing table, as the table designer edits it. */
   describeTable(table: TableRef): Promise<TableStructure>;
+  /** What the server offers for the table's properties; absent where there are none. */
+  tableOptionChoices?(): Promise<TableOptionChoices>;
   /**
    * The statements that create an object as it is now, without trailing semicolons:
    * a table with its indexes, comments and triggers, a view, a routine, …

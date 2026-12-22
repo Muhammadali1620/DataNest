@@ -97,6 +97,8 @@ describe('the Russian dictionary', () => {
     'grid.exportFormat.xlsx',
     'users.flag.file',
     // SQL words, the same in every language.
+    'designer.option.collation',
+    'designer.expressionHint',
     'monitor.series.insert',
     'monitor.series.update',
     'monitor.series.delete',

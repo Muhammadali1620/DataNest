@@ -422,6 +422,8 @@ function noteText(note: TransferNote): string {
       );
     case 'generated-skipped':
       return vscode.l10n.t('Column {0} is computed and was left out', note.column);
+    case 'index-skipped':
+      return vscode.l10n.t('Index {0} {1} was left out', note.index, note.description);
     case 'columns-skipped':
       return vscode.l10n.t('Columns the target table does not have: {0}', note.columns.join(', '));
   }

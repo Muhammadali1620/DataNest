@@ -2,14 +2,19 @@
 // Shared by both sides (D27), so the page and the host check a design by the same
 // rules and never disagree about what can be saved.
 
+import type { ColumnAttributes, TableOptions } from '../core/model/objects';
 import { type DriverId, isSqlDriver, type SqlDriverId } from './connection';
 
 export const DESIGN_LIMITS = {
   name: 256,
   type: 200,
-  length: 1000,
-  defaultValue: 4000,
-  comment: 2000,
+  // An existing table must open whatever it holds: a long enum, a page of a comment.
+  length: 65_535,
+  defaultValue: 65_535,
+  expression: 65_535,
+  comment: 65_535,
+  /** An engine, a collation, a row format or a number. */
+  option: 100,
   columns: 1000,
   indexes: 200,
   foreignKeys: 200,
@@ -31,6 +36,20 @@ export interface ColumnDesign {
   readonly autoIncrement: boolean;
   readonly primaryKey: boolean;
   readonly comment: string;
+  /** The column is computed: it has no default and does not number itself. */
+  readonly generated?: ComputedDesign;
+}
+
+/** `GENERATED ALWAYS AS (expression)`, worked out on reading or stored with the row. */
+export interface ComputedDesign {
+  readonly expression: string;
+  readonly stored: boolean;
+}
+
+/** The table's properties as edited; every value is a text typed or picked on the page. */
+export interface TableOptionsDesign extends TableOptions {
+  /** Rewrite the existing text columns in the table's collation as well. */
+  readonly convertColumns?: boolean;
 }
 
 /** An index of the table, over columns of this design. */
@@ -77,6 +96,8 @@ export interface TableDesign {
   readonly columns: readonly ColumnDesign[];
   readonly indexes: readonly IndexDesign[];
   readonly foreignKeys: readonly ForeignKeyDesign[];
+  /** Present where the database has them (`DesignerFeatures.tableOptions`). */
+  readonly options?: TableOptionsDesign;
 }
 
 /**
@@ -87,9 +108,16 @@ export interface TableBackground {
   /** The primary key constraint's own name, where the server has one (PostgreSQL). */
   readonly primaryKeyName?: string;
   /** Indexes the designer cannot express (expressions, partial, FULLTEXT, …): kept as they are. */
-  readonly fixedIndexes: readonly { readonly name: string; readonly description: string }[];
-  /** Computed columns: shown, never changed. */
+  readonly fixedIndexes: readonly {
+    readonly name: string;
+    readonly description: string;
+    /** Its parts as the reader gives them: `note`, `note(10)`, an expression. */
+    readonly columns?: readonly string[];
+  }[];
+  /** Computed columns the designer cannot edit on this database: shown, never changed. */
   readonly generatedColumns: readonly string[];
+  /** What a column has besides the design, by its name in the database (MySQL). */
+  readonly columnAttributes?: ReadonlyMap<string, ColumnAttributes>;
   /** Index names that stand behind a UNIQUE constraint (PostgreSQL) or are automatic (SQLite). */
   readonly constraintIndexes: readonly string[];
   /** SQLite: SQL of the indexes and triggers a rebuild must create again. */
@@ -122,10 +150,33 @@ export interface DesignerFeatures {
   readonly foreignKeys: boolean;
   /** An index can be unique (all but ClickHouse, whose indexes only skip data). */
   readonly uniqueIndexes: boolean;
+  /** Computed columns can be added and edited (MySQL, MariaDB). */
+  readonly computedColumns?: boolean;
+  /** Engine, collation, row format and the next number are edited (MySQL, MariaDB). */
+  readonly tableOptions?: boolean;
 }
 
+/** A new table leaves every property to the server. */
+export const DEFAULT_TABLE_OPTIONS: TableOptions = {
+  engine: '',
+  collation: '',
+  rowFormat: '',
+  autoIncrement: '',
+};
+
+/** Row formats of InnoDB, MyISAM and Aria; the server says which ones an engine takes. */
+export const ROW_FORMATS = [
+  'DYNAMIC',
+  'COMPACT',
+  'COMPRESSED',
+  'REDUNDANT',
+  'FIXED',
+  'PAGE',
+] as const;
+
 /** Words that may follow a length: `decimal(10,2) unsigned`, `time(3) with time zone`. */
-const TYPE_SUFFIX = /\s+(unsigned|zerofill|with|without|character|charset|collate|array)\b.*$/i;
+const TYPE_SUFFIX =
+  /\s+((unsigned|zerofill|with|without|character|charset|collate|array)\b|\/\*).*$/i;
 
 /** `varchar` + `255` → `varchar(255)`; a suffix stays after the parentheses. */
 export function composeType(type: string, length: string): string {
@@ -205,7 +256,11 @@ export type DesignProblem =
       readonly column: string;
       /** `type`: not an integer type; `key`: not (the only) primary key; `several`; `default`. */
       readonly reason: 'type' | 'key' | 'several' | 'default';
-    };
+    }
+  /** A computed column without an expression. */
+  | { readonly kind: 'expression'; readonly column: string }
+  /** A property that is not a plain name (engine, collation) or number (AUTO_INCREMENT). */
+  | { readonly kind: 'table-option'; readonly option: keyof TableOptions };
 
 const INTEGER_TYPES: Readonly<Record<SqlDriverId, ReadonlySet<string>>> = {
   mysql: new Set([
@@ -266,10 +321,32 @@ export function designProblems(design: TableDesign, driver: DriverId): DesignPro
     if (column.type.trim() === '') {
       problems.push({ kind: 'column-type', column: column.id });
     }
+    if (column.generated?.expression.trim() === '') {
+      problems.push({ kind: 'expression', column: column.id });
+    }
   }
   problems.push(...autoIncrementProblems(design, driver));
   problems.push(...indexProblems(design));
   problems.push(...foreignKeyProblems(design));
+  problems.push(...optionProblems(design));
+  return problems;
+}
+
+/** Properties go into the SQL without quotes, so only names and digits may pass. */
+function optionProblems(design: TableDesign): DesignProblem[] {
+  const { options } = design;
+  if (options === undefined) {
+    return [];
+  }
+  const problems: DesignProblem[] = [];
+  for (const option of ['engine', 'collation', 'rowFormat'] as const) {
+    if (!/^\w*$/u.test(options[option].trim())) {
+      problems.push({ kind: 'table-option', option });
+    }
+  }
+  if (!/^\d{0,20}$/u.test(options.autoIncrement.trim())) {
+    problems.push({ kind: 'table-option', option: 'autoIncrement' });
+  }
   return problems;
 }
 
@@ -340,7 +417,9 @@ export function columnNames(design: TableDesign, ids: readonly string[]): string
 
 function autoIncrementProblems(design: TableDesign, driver: DriverId): DesignProblem[] {
   const problems: DesignProblem[] = [];
-  const auto = design.columns.filter((column) => column.autoIncrement);
+  const auto = design.columns.filter(
+    (column) => column.autoIncrement && column.generated === undefined,
+  );
   const keys = design.columns.filter((column) => column.primaryKey);
   for (const [index, column] of auto.entries()) {
     const type = column.type.trim().toLowerCase().replace(/\s+/g, ' ');
@@ -393,6 +472,7 @@ export function newTableDesign(driver: DriverId, name = ''): TableDesign {
     ],
     indexes: [],
     foreignKeys: [],
+    ...(driver === 'mysql' ? { options: DEFAULT_TABLE_OPTIONS } : {}),
   };
 }
 

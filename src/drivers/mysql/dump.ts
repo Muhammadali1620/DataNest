@@ -52,7 +52,7 @@ export const mysqlDump: DumpDialect = {
     'SET TIME_ZONE = @OLD_TIME_ZONE',
   ],
   keysAfterData: false,
-  routinesFirst: false,
+  routinesFirst: true,
   portable: withoutDefiner,
   insert: (quotedTable, quotedColumns, rows) =>
     `INSERT INTO ${quotedTable} (${quotedColumns.join(', ')}) VALUES\n${rows.join(',\n')}`,

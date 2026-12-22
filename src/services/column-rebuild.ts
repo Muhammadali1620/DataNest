@@ -136,10 +136,6 @@ export function rebuildReorderScript(input: RebuildInput): string | undefined {
   for (const check of structure.checks ?? []) {
     statements.push(addCheckSql(dialect, table, check.name, check.expression));
   }
-  for (const trigger of input.triggers) {
-    step(`Trigger ${trigger.name}`);
-    statements.push(...trigger.statements);
-  }
   step('Put the rows back');
   statements.push(...flavour.restore(dialect, target, backup, names, identity));
   if (flavour.sequencesAreOwned) {
@@ -148,6 +144,11 @@ export function rebuildReorderScript(input: RebuildInput): string | undefined {
         `ALTER SEQUENCE ${sequence} OWNED BY ${target}.${dialect.quoteIdentifier(owner.name)}`,
       );
     }
+  }
+  // After the rows: they are the same rows, not new ones for a trigger to act on.
+  for (const trigger of input.triggers) {
+    step(`Trigger ${trigger.name}`);
+    statements.push(...trigger.statements);
   }
   if (input.referencing.length > 0) {
     step('Foreign keys of other tables, as they were');

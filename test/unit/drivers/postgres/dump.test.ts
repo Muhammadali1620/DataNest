@@ -29,7 +29,8 @@ describe('postgresDump', () => {
       'RESET check_function_bodies',
       'RESET client_min_messages',
     ]);
-    expect(postgresDump.routinesFirst).toBe(true);
+    // Each routine is placed by what it needs, not all of them before the tables (V17.4).
+    expect(postgresDump.routinesFirst).toBe(false);
   });
 
   it('overrides identity values only when there are identity columns', () => {

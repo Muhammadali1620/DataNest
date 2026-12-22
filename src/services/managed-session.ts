@@ -23,6 +23,7 @@ import type {
   MetadataReader,
   Session,
   TableDump,
+  TableRowsPlan,
   TransactionState,
   TypeDump,
 } from '../drivers/driver';
@@ -179,6 +180,11 @@ class ManagedMetadata implements MetadataReader {
   readonly tableStats?: (scope: ObjectScope) => Promise<TableStats[]>;
   readonly tableOptionChoices?: () => Promise<TableOptionChoices>;
   readonly currentScope?: (table: TableRef) => Promise<ObjectScope>;
+  readonly rowsPlan?: (table: TableRef) => Promise<TableRowsPlan>;
+  readonly sequencePositions?: (
+    tables: readonly TableRef[],
+    sequences: readonly ObjectRef[],
+  ) => Promise<string[]>;
 
   constructor(
     private readonly inner: MetadataReader,
@@ -195,6 +201,15 @@ class ManagedMetadata implements MetadataReader {
     const current = inner.currentScope?.bind(inner);
     if (current !== undefined) {
       this.currentScope = async (table) => await this.guard(() => current(table));
+    }
+    const plan = inner.rowsPlan?.bind(inner);
+    if (plan !== undefined) {
+      this.rowsPlan = async (table) => await this.guard(() => plan(table));
+    }
+    const positions = inner.sequencePositions?.bind(inner);
+    if (positions !== undefined) {
+      this.sequencePositions = async (tables, sequences) =>
+        await this.guard(() => positions(tables, sequences));
     }
   }
 

@@ -544,6 +544,35 @@ describe('SQL Server batches (V6.2)', () => {
   });
 });
 
+describe('splitStatements: PostgreSQL bodies in SQL (V17.4)', () => {
+  const texts = (sql: string, driver: 'postgres' | 'mysql' = 'postgres'): string[] =>
+    splitStatements(sql, driver).map((statement) => statement.text);
+
+  it('keeps BEGIN ATOMIC … END whole, CASE … END inside it included', () => {
+    const body = [
+      'CREATE OR REPLACE FUNCTION f(x int) RETURNS int LANGUAGE sql',
+      'BEGIN /* here */ ATOMIC',
+      ' SELECT 1;',
+      ' SELECT CASE WHEN x > 1 THEN 2 ELSE 3 END AS "end";',
+      'END',
+    ].join('\n');
+    expect(texts(`SELECT 1;\n${body};\nSELECT 2;`)).toEqual(['SELECT 1', body, 'SELECT 2']);
+  });
+
+  it('still ends a plain BEGIN, and a name that is only called atomic', () => {
+    expect(texts('BEGIN; SELECT 1; END;')).toEqual(['BEGIN', 'SELECT 1', 'END']);
+    expect(texts('CREATE TABLE atomic (begin int); SELECT 1')).toEqual([
+      'CREATE TABLE atomic (begin int)',
+      'SELECT 1',
+    ]);
+    expect(texts('BEGIN ATOMIC; SELECT 1')).toEqual(['BEGIN ATOMIC', 'SELECT 1']);
+  });
+
+  it('is a rule of PostgreSQL only', () => {
+    expect(texts('CREATE FUNCTION f() BEGIN ATOMIC SELECT 1; END', 'mysql')).toHaveLength(2);
+  });
+});
+
 describe('splitStatements: ClickHouse (V6.3)', () => {
   it('splits at semicolons outside escaped strings, comments and heredocs', () => {
     expect(

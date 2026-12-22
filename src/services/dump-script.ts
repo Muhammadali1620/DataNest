@@ -3,7 +3,7 @@
 
 import { unquoteIdentifier } from '../core/sql/identifiers';
 import { splitStatements } from '../core/sql/split';
-import { scriptTerminator, syntaxOf, textOf, tokenize } from '../core/sql/tokenizer';
+import { isTrivia, scriptTerminator, syntaxOf, textOf, tokenize } from '../core/sql/tokenizer';
 import type { DriverId } from '../shared/connection';
 
 /** Used around MySQL bodies, as in an object's definition document (D41). */
@@ -58,41 +58,144 @@ export function mentionedNames(sql: string, driver: DriverId | undefined): Set<s
   return names;
 }
 
+/** Names the SQL calls, unquoted: the ones an opening parenthesis follows. */
+export function calledNames(sql: string, driver: DriverId | undefined): Set<string> {
+  const names = new Set<string>();
+  const tokens = tokenize(sql, syntaxOf(driver)).filter((token) => !isTrivia(token));
+  tokens.forEach((token, index) => {
+    const next = tokens[index + 1];
+    if (next === undefined || textOf(sql, next) !== '(') {
+      return;
+    }
+    if (token.kind === 'word') {
+      names.add(textOf(sql, token).toLowerCase());
+    } else if (token.kind === 'quoted-identifier') {
+      names.add(unquoteIdentifier(textOf(sql, token)).toLowerCase());
+    }
+  });
+  return names;
+}
+
+/** A view or a routine of a dump, with the statements that create it. */
+export interface DumpPiece {
+  readonly kind: 'view' | 'routine';
+  readonly name: string;
+  readonly statements: readonly string[];
+}
+
+export interface PieceOrder<T> {
+  /** Routines that go before the tables. */
+  readonly early: T[];
+  /** Views and the other routines, once the tables are there. */
+  readonly late: T[];
+}
+
 /**
- * Views in an order they can be created in: a view that mentions another one comes
- * after it. A cycle cannot be ordered, so its members keep their given order.
+ * Where each view and routine goes, so that what it needs is there already. Before the
+ * tables go the routines their definitions call (a default, a check, a computed column) and
+ * the ones that name no table or view; the rest follows the tables, each after what it
+ * names. A body the server does not check when it creates the routine (a PostgreSQL string)
+ * names nothing here.
  */
+export function orderPieces<T extends DumpPiece>(
+  pieces: readonly T[],
+  tables: readonly { readonly name: string; readonly statements: readonly string[] }[],
+  driver: DriverId,
+): PieceOrder<T> {
+  const byName = new Map<string, T[]>();
+  for (const piece of pieces) {
+    const key = piece.name.toLowerCase();
+    byName.set(key, [...(byName.get(key) ?? []), piece]);
+  }
+  const tableNames = new Set(tables.map((table) => table.name.toLowerCase()));
+  const sqlOf = (statements: readonly string[]): string => statements.join(';\n');
+  // Oracle calls a function without arguments by its bare name.
+  const called = (sql: string): Set<string> =>
+    driver === 'oracle' ? mentionedNames(sql, driver) : calledNames(sql, driver);
+  const needs = new Map<T, T[]>();
+  const usesTable = new Set<T>();
+  for (const piece of pieces) {
+    const sql = sqlOf(piece.statements);
+    const mentioned = mentionedNames(sql, driver);
+    const calls = called(sql);
+    mentioned.delete(piece.name.toLowerCase());
+    needs.set(
+      piece,
+      [...mentioned].flatMap((name) =>
+        (byName.get(name) ?? []).filter((other) => other.kind === 'view' || calls.has(name)),
+      ),
+    );
+    if ([...mentioned].some((name) => tableNames.has(name))) {
+      usesTable.add(piece);
+    }
+  }
+
+  const reached = (from: readonly T[]): Set<T> => {
+    const seen = new Set<T>();
+    const queue = [...from];
+    for (let next = queue.pop(); next !== undefined; next = queue.pop()) {
+      if (!seen.has(next)) {
+        seen.add(next);
+        queue.push(...(needs.get(next) ?? []));
+      }
+    }
+    return seen;
+  };
+  const calledByTables = new Set(tables.flatMap((table) => [...called(sqlOf(table.statements))]));
+  const wanted = reached(
+    pieces.filter(
+      (piece) => piece.kind === 'routine' && calledByTables.has(piece.name.toLowerCase()),
+    ),
+  );
+  const early = new Set(
+    pieces.filter(
+      (piece) =>
+        piece.kind === 'routine' &&
+        (wanted.has(piece) ||
+          [...reached([piece])].every(
+            (other) => other.kind === 'routine' && !usesTable.has(other),
+          )),
+    ),
+  );
+
+  const placed = new Set<T>();
+  const visiting = new Set<T>();
+  const order = (group: readonly T[]): T[] => {
+    const members = new Set(group);
+    const ordered: T[] = [];
+    const place = (piece: T): void => {
+      if (placed.has(piece) || visiting.has(piece) || !members.has(piece)) {
+        return;
+      }
+      visiting.add(piece);
+      for (const needed of needs.get(piece) ?? []) {
+        place(needed);
+      }
+      visiting.delete(piece);
+      placed.add(piece);
+      ordered.push(piece);
+    };
+    group.forEach(place);
+    return ordered;
+  };
+  return {
+    early: order(pieces.filter((piece) => early.has(piece))),
+    late: order(pieces.filter((piece) => !early.has(piece))),
+  };
+}
+
+/** Views in an order they can be created in: each after the views it mentions. */
 export function orderViews<T extends { readonly name: string; readonly sql: string }>(
   views: readonly T[],
   driver: DriverId,
 ): T[] {
-  const byName = new Map(views.map((view) => [view.name.toLowerCase(), view]));
-  const needs = new Map(
-    views.map((view) => {
-      const mentioned = mentionedNames(view.sql, driver);
-      mentioned.delete(view.name.toLowerCase());
-      return [view, [...mentioned].flatMap((name) => byName.get(name) ?? [])];
-    }),
-  );
-  const ordered: T[] = [];
-  const placed = new Set<T>();
-  const visiting = new Set<T>();
-  const place = (view: T): void => {
-    if (placed.has(view) || visiting.has(view)) {
-      return;
-    }
-    visiting.add(view);
-    for (const needed of needs.get(view) ?? []) {
-      place(needed);
-    }
-    visiting.delete(view);
-    placed.add(view);
-    ordered.push(view);
-  };
-  for (const view of views) {
-    place(view);
-  }
-  return ordered;
+  const pieces = views.map((view) => ({
+    kind: 'view' as const,
+    name: view.name,
+    statements: [view.sql],
+    view,
+  }));
+  return orderPieces(pieces, [], driver).late.map((piece) => piece.view);
 }
 
 /** At most this many rows go into one INSERT… */

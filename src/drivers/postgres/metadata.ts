@@ -13,11 +13,16 @@ import type {
   TableStructure,
 } from '../../core/model/objects';
 import { tableStats } from '../common/stats';
-import type { MetadataReader, TableDump, TypeDump } from '../driver';
+import type { MetadataReader, TableDump, TableRowsPlan, TypeDump } from '../driver';
 import { groupForeignKeys, groupIndexes, groupKeys } from '../common/keys';
 import { type PgRowReader, readPgDefinition } from './definitions';
 import { CURRENT_POSTGRES, type PgServer } from './server';
-import { readPgTableDump, readPgTypeDumps } from './dump-definitions';
+import {
+  readPgRowsPlan,
+  readPgSequencePositions,
+  readPgTableDump,
+  readPgTypeDumps,
+} from './dump-definitions';
 import { pgReferentialAction, readPgStructure } from './structure';
 import { toPgDbError } from './errors';
 
@@ -202,7 +207,8 @@ export class PostgresMetadata implements MetadataReader {
       case 'function':
       case 'procedure': {
         // Aggregates and window functions have no definition to show; members of
-        // extensions (pgcrypto, postgis, …) would bury the user's own functions.
+        // extensions (pgcrypto, postgis, …) would bury the user's own functions, and the
+        // constructors of a range type belong to the type.
         const rows = await this.query(
           `SELECT p.proname, pg_get_function_identity_arguments(p.oid)
            FROM pg_proc p
@@ -210,7 +216,7 @@ export class PostgresMetadata implements MetadataReader {
            WHERE n.nspname = $1 AND p.prokind = $2
              AND NOT EXISTS (SELECT 1 FROM pg_depend d
                              WHERE d.classid = 'pg_proc'::regclass AND d.objid = p.oid
-                               AND d.deptype = 'e')
+                               AND d.deptype IN ('e', 'i'))
            ORDER BY p.proname, 2`,
           [schema, kind === 'procedure' ? 'p' : 'f'],
         );
@@ -315,6 +321,17 @@ export class PostgresMetadata implements MetadataReader {
 
   async listTypeDumps(scope: ObjectScope, tables?: readonly string[]): Promise<TypeDump[]> {
     return await readPgTypeDumps(this.reader(), scope.schema, tables);
+  }
+
+  async rowsPlan(table: TableRef): Promise<TableRowsPlan> {
+    return await readPgRowsPlan(this.reader(), table);
+  }
+
+  async sequencePositions(
+    tables: readonly TableRef[],
+    sequences: readonly ObjectRef[],
+  ): Promise<string[]> {
+    return await readPgSequencePositions(this.reader(), tables, sequences);
   }
 
   private async query(text: string, values: unknown[] = []): Promise<unknown[][]> {

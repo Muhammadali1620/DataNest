@@ -128,6 +128,22 @@ describe('MetadataCache', () => {
       ]);
     });
 
+    it('passes how a dump carries rows and sequences through, where the reader tells (V17.4)', async () => {
+      const inner = reader();
+      const plain = cache.wrap('c1', inner);
+      expect(plain.rowsPlan === undefined && plain.sequencePositions === undefined).toBe(true);
+      let asked = 0;
+      inner.rowsPlan = () => Promise.resolve({ skip: ++asked > 1 });
+      inner.sequencePositions = (tables, sequences) =>
+        Promise.resolve([...tables, ...sequences].map((item) => item.name));
+      const wrapped = cache.wrap('c1', inner);
+      expect(await wrapped.rowsPlan?.({ name: 't' })).toEqual({ skip: false });
+      expect(await wrapped.rowsPlan?.({ name: 't' })).toEqual({ skip: true });
+      expect(
+        await wrapped.sequencePositions?.([{ name: 't' }], [{ kind: 'sequence', name: 's' }]),
+      ).toEqual(['t', 's']);
+    });
+
     it('caches table statistics per scope, and has none where the reader has none', async () => {
       const inner = reader();
       expect(cache.wrap('c1', inner).tableStats === undefined).toBe(true);

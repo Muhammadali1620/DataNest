@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { dropReferencingKeys, mssqlDump } from '../../../../src/drivers/mssql/dump';
+import { dropReferencingKeys, mssqlDump, stopVersioning } from '../../../../src/drivers/mssql/dump';
 
 const orders = { schema: 'dbo', name: 'orders' };
 const items = { schema: 'dbo', name: 'order_items' };
@@ -52,9 +52,18 @@ describe('mssql dump dialect', () => {
 
   it('drops the keys that point at tables before the tables themselves', () => {
     const statements = mssqlDump.dropRelations([orders, items], 'table');
-    expect(statements).toHaveLength(2);
-    expect(statements[0]).toBe(dropReferencingKeys([orders, items]));
-    expect(statements[1]).toBe('DROP TABLE IF EXISTS [dbo].[orders], [dbo].[order_items]');
+    expect(statements).toHaveLength(3);
+    expect(statements[0]).toBe(stopVersioning([orders, items]));
+    expect(statements[1]).toBe(dropReferencingKeys([orders, items]));
+    expect(statements[2]).toBe('DROP TABLE IF EXISTS [dbo].[orders], [dbo].[order_items]');
+  });
+
+  it('ends the versioning of a dropped table and of the one whose history it is (V17.4)', () => {
+    const sql = stopVersioning([{ schema: 'dbo', name: "o'x" }]);
+    expect(sql).toContain('temporal_type = 2');
+    expect(sql).toContain("object_id IN (OBJECT_ID(N'[dbo].[o''x]'))");
+    expect(sql).toContain("history_table_id IN (OBJECT_ID(N'[dbo].[o''x]'))");
+    expect(sql.split('\n').at(-1)).toBe('EXEC sys.sp_executesql @stop');
   });
 
   it('finds the referencing keys by the dropped tables and runs what it built', () => {

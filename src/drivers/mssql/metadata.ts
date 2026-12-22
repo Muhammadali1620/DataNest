@@ -12,7 +12,7 @@ import type {
   TableStructure,
 } from '../../core/model/objects';
 import { tableStats } from '../common/stats';
-import type { MetadataReader, TableDump, TypeDump } from '../driver';
+import type { MetadataReader, TableDump, TableRowsPlan, TypeDump } from '../driver';
 import { groupForeignKeys, groupIndexes, groupKeys } from '../common/keys';
 import {
   DEFAULT_SCHEMA,
@@ -26,7 +26,12 @@ import {
   unwrapDefault,
 } from './catalog';
 import { readMssqlDefinition } from './definitions';
-import { readMssqlTableDump } from './dump-definitions';
+import {
+  readMssqlRowsPlan,
+  readMssqlSequencePositions,
+  readMssqlTableDump,
+  readMssqlTypeDumps,
+} from './dump-definitions';
 import { mssqlReferentialAction, readMssqlStructure } from './structure';
 
 /** Reads structure from the `sys` catalog views of the session's database. */
@@ -259,8 +264,18 @@ export class MssqlMetadata implements MetadataReader {
     return await readMssqlTableDump(this.read, table, this);
   }
 
-  /** Types live in the columns here; alias types are rare enough to be written as their base. */
-  listTypeDumps(): Promise<TypeDump[]> {
-    return Promise.resolve([]);
+  async listTypeDumps(scope: ObjectScope, tables?: readonly string[]): Promise<TypeDump[]> {
+    return await readMssqlTypeDumps(this.read, scope, tables);
+  }
+
+  async rowsPlan(table: TableRef): Promise<TableRowsPlan> {
+    return await readMssqlRowsPlan(this.read, table);
+  }
+
+  async sequencePositions(
+    _tables: readonly TableRef[],
+    sequences: readonly ObjectRef[],
+  ): Promise<string[]> {
+    return await readMssqlSequencePositions(this.read, sequences);
   }
 }

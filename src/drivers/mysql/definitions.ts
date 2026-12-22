@@ -3,6 +3,7 @@
 
 import { DbError } from '../../core/errors';
 import type { ObjectRef } from '../../core/model/objects';
+import { isTrivia, syntaxOf, textOf, tokenize } from '../../core/sql/tokenizer';
 import { quoteIdentifier } from './dialect';
 import { msg } from '../../core/user-message';
 
@@ -43,4 +44,35 @@ export async function readMysqlDefinition(
     );
   }
   return [value];
+}
+
+/**
+ * MariaDB writes a sequence in a default with its database in front (`nextval(`shop`.`s`)`),
+ * which would tie a dumped table to the database it came from.
+ */
+export function withoutSequenceDatabase(sql: string, database: string | undefined): string {
+  if (database === undefined || !/\b(?:nextval|lastval|setval)\s*\(/iu.test(sql)) {
+    return sql;
+  }
+  const tokens = tokenize(sql, syntaxOf('mysql')).filter((token) => !isTrivia(token));
+  const quoted = quoteIdentifier(database);
+  let result = '';
+  let from = 0;
+  tokens.forEach((token, index) => {
+    const [name, open] = [tokens[index - 2], tokens[index - 1]];
+    const dot = tokens[index + 1];
+    if (
+      name !== undefined &&
+      open !== undefined &&
+      dot !== undefined &&
+      /^(?:nextval|lastval|setval)$/iu.test(textOf(sql, name)) &&
+      textOf(sql, open) === '(' &&
+      textOf(sql, token) === quoted &&
+      textOf(sql, dot) === '.'
+    ) {
+      result += sql.slice(from, token.start);
+      from = dot.end;
+    }
+  });
+  return result + sql.slice(from);
 }

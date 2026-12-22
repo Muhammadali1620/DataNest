@@ -33,6 +33,20 @@ export function dropReferencingKeys(tables: readonly TableRef[]): string {
   ].join('\n');
 }
 
+/**
+ * Ends the versioning of these tables, and of the ones whose history they are: SQL Server
+ * drops neither while it goes on. Written so that it does nothing where there is none.
+ */
+export function stopVersioning(tables: readonly TableRef[]): string {
+  const ids = tables.map((table) => `OBJECT_ID(${quoteString(quoteTable(table))})`).join(', ');
+  return [
+    "DECLARE @stop nvarchar(max) = N''",
+    "SELECT @stop += N'ALTER TABLE ' + QUOTENAME(SCHEMA_NAME(schema_id)) + N'.' + QUOTENAME(name) + N' SET (SYSTEM_VERSIONING = OFF);'",
+    `FROM sys.tables WHERE temporal_type = 2 AND (object_id IN (${ids}) OR history_table_id IN (${ids}))`,
+    'EXEC sys.sp_executesql @stop',
+  ].join('\n');
+}
+
 export const mssqlDump: DumpDialect = {
   prepare: [],
   // A true snapshot where the database allows one; otherwise each table is read as
@@ -66,7 +80,7 @@ export const mssqlDump: DumpDialect = {
     }
     const names = tables.map((table) => quoteTable(table)).join(', ');
     return kind === 'table'
-      ? [dropReferencingKeys(tables), `DROP TABLE IF EXISTS ${names}`]
+      ? [stopVersioning(tables), dropReferencingKeys(tables), `DROP TABLE IF EXISTS ${names}`]
       : [`DROP VIEW IF EXISTS ${names}`];
   },
   dropObject: (object: ObjectRef) => {

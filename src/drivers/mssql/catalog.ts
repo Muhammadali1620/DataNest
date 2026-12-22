@@ -41,6 +41,17 @@ export const TYPE_TEXT = `CASE
   ELSE t.name
 END`;
 
+/** 1 for a column no INSERT may name although it is not computed. Expects `c` for sys.columns. */
+export const SERVER_FILLED = `CASE WHEN c.system_type_id = 189
+  OR COLUMNPROPERTY(c.object_id, c.name, 'GeneratedAlwaysType') > 0 THEN 1 ELSE 0 END`;
+
+/** The object a query is about: the table named by `@p1`. */
+export const TABLE_ID = 'OBJECT_ID(@p1)';
+
+/** The hidden table behind a table type named by `@p1`, whose columns the catalogs keep. */
+export const TABLE_TYPE_ID =
+  '(SELECT tt.type_table_object_id FROM sys.table_types tt WHERE tt.user_type_id = TYPE_ID(@p1))';
+
 /** Text of a catalog value; undefined for NULL. */
 export function optionalText(value: unknown): string | undefined {
   return catalogText(value);

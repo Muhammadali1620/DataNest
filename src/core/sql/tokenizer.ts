@@ -62,6 +62,8 @@ export interface SqlSyntax {
   readonly slashComments?: boolean;
   /** `--` starts a line comment; absent means it does. In Cypher it is a relationship, `(a)--(b)`. */
   readonly dashComments?: boolean;
+  /** `CREATE FUNCTION … BEGIN ATOMIC …; END` holds semicolons in its body (PostgreSQL 14). */
+  readonly atomicBodies?: boolean;
   /** The language is Cypher, not SQL: what reads and what writes is told by other words (V13.21). */
   readonly cypher?: boolean;
   /** The language is LogQL (Loki, V13.25): every statement only reads. */
@@ -100,6 +102,7 @@ const POSTGRES: SqlSyntax = {
   batchSeparator: false,
   slashTerminator: false,
   quoteOperator: false,
+  atomicBodies: true,
 };
 
 const SQLITE: SqlSyntax = {

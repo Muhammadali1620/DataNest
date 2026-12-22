@@ -1,5 +1,5 @@
-// "Duplicate Table…" (V10.2.3) on SQL Server: an identity column, an index and a key to
-// itself; the checks are in helpers/duplicate-suite.ts.
+// "Duplicate Table…" (V10.2.3) on SQL Server: an identity column, a rowversion only the
+// server fills (V17.4), an index and a key to itself; the checks are in helpers/duplicate-suite.ts.
 
 import { driver as mssqlDriver } from '../../../src/drivers/mssql';
 import { testDatabase } from '../../helpers/databases';
@@ -27,6 +27,7 @@ duplicateSuite({
        id int IDENTITY(1, 1) PRIMARY KEY,
        name nvarchar(50) NOT NULL,
        boss int NULL,
+       version rowversion,
        CONSTRAINT staff_boss_fk FOREIGN KEY (boss) REFERENCES dbo.staff (id))`,
     'CREATE INDEX staff_name_idx ON dbo.staff (name)',
     "INSERT INTO dbo.staff (name, boss) VALUES ('Ann', NULL), ('Bob', 1), ('Cy', 1)",

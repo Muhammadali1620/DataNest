@@ -27,6 +27,7 @@ import type {
   ResultColumn,
   Session,
   TableDump,
+  TableRowsPlan,
   TransactionState,
   TypeDump,
 } from '../../src/drivers/driver';
@@ -127,6 +128,12 @@ export class FakeMetadata implements MetadataReader {
   tableOptionChoices?: () => Promise<TableOptionChoices>;
   /** Set by a test to tell where the session stands (V17.4). */
   currentScope?: (table: TableRef) => Promise<ObjectScope>;
+  /** Set by a test of dumps: how rows travel, and where sequences stand (V17.4). */
+  rowsPlan?: (table: TableRef) => Promise<TableRowsPlan>;
+  sequencePositions?: (
+    tables: readonly TableRef[],
+    sequences: readonly ObjectRef[],
+  ) => Promise<string[]>;
 
   listDatabases(): Promise<string[]> {
     return this.answer('listDatabases', this.databases);

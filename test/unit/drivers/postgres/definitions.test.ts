@@ -20,7 +20,7 @@ const COLUMNS = 'format_type(a.atttypid';
 const CONSTRAINTS = 'pg_get_constraintdef';
 const INDEXES = 'pg_get_indexdef';
 const COLUMN_COMMENTS = 'col_description(a.attrelid, a.attnum)\n';
-const TRIGGERS = 'pg_get_triggerdef(oid';
+const TRIGGERS = 'pg_get_triggerdef(t.oid, true),';
 
 describe('readPgDefinition: tables', () => {
   it('frames columns and constraints and appends indexes, comments and triggers', async () => {

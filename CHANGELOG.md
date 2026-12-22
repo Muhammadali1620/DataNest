@@ -39,6 +39,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), ver
 - Export of all tables asks before it replaces files, stops when cancelled, and no longer waits for a click after every table.
 - JSON import finds keys that first appear far into the file; one that comes even later is reported instead of being left out.
 - Data comparison tells big numbers inside JSON apart.
+- SQL dumps of PostgreSQL: the rows of a partitioned table or of a table others inherit from are written once instead of twice, and partitions come back as partitions, with one chosen parent bringing all of its partitions. Foreign tables no longer stop the dump, and composite and range types are written, each after the types it is built on.
+- SQL dumps of SQL Server: tables with a `rowversion` column load again, temporal tables come back with their history, and alias and table types are written before what uses them. Copying a table with a `rowversion`, importing into it and filling it with test data work too.
+- SQL dumps of Oracle: tables with a `GENERATED ALWAYS` identity load again, and the column stays what it was.
+- SQL dumps keep where sequences stand (PostgreSQL, SQL Server, MariaDB): a sequence of its own used to start over, so new rows ran into existing numbers. MariaDB sequences are now part of the dump.
+- SQL dumps put functions, procedures and views in an order they can be created in, also when they need each other or when a table's default or check calls a function.
+- PostgreSQL functions with a `BEGIN ATOMIC` body run as one statement from the editor and from a SQL file, and the constructors of range types are no longer listed among your functions.
+- Moving a column by rebuilding the table (PostgreSQL, SQL Server, Oracle) creates triggers after the rows are back, so they no longer act on every row.
 - An editor closed, or Disconnect chosen, while a connection is being opened no longer leaves the connection open.
 
 ### Security

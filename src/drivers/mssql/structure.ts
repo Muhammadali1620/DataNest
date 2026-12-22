@@ -11,6 +11,7 @@ import {
   type MssqlRowReader,
   objectName,
   optionalText,
+  SERVER_FILLED,
   text,
   TYPE_TEXT,
   unwrapDefault,
@@ -38,7 +39,8 @@ export async function readMssqlStructure(
     `SELECT c.name, ${TYPE_TEXT}, c.is_nullable, dc.definition, c.is_identity, c.is_computed,
             CAST(ep.value AS nvarchar(max)),
             CASE WHEN c.collation_name <> CAST(DATABASEPROPERTYEX(DB_NAME(), 'Collation') AS nvarchar(128))
-                 THEN c.collation_name END
+                 THEN c.collation_name END,
+            ${SERVER_FILLED}
      FROM sys.columns c
      JOIN sys.types t ON t.user_type_id = c.user_type_id
      LEFT JOIN sys.default_constraints dc ON dc.object_id = c.default_object_id
@@ -57,7 +59,8 @@ export async function readMssqlStructure(
       dataType: text(row[1]),
       nullable: flag(row[2]),
       autoIncrement: flag(row[4]),
-      generated: flag(row[5]),
+      // The server fills a rowversion and the period of a temporal table; both refuse values.
+      generated: flag(row[5]) || flag(row[8]),
       ...(defaultExpression === undefined
         ? {}
         : { defaultExpression: unwrapDefault(defaultExpression) }),

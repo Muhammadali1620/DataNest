@@ -136,6 +136,20 @@ describe('ManagedSession', () => {
       expect(await session.metadata.currentScope?.({ name: 't' })).toEqual({ database: 'of-t' });
     });
 
+    it('passes what a dump asks about rows and sequences through (V17.4)', async () => {
+      const without = managed(fake()).session.metadata;
+      expect(without.rowsPlan === undefined && without.sequencePositions === undefined).toBe(true);
+      const inner = fake();
+      inner.metadata.rowsPlan = () => Promise.resolve({ skip: true });
+      inner.metadata.sequencePositions = () => Promise.reject(linkLostError());
+      const { session, lost } = managed(inner);
+      expect(await session.metadata.rowsPlan?.({ name: 't' })).toEqual({ skip: true });
+      await expect(session.metadata.sequencePositions?.([], [])).rejects.toMatchObject({
+        code: 'connection-failed',
+      });
+      expect(lost).toHaveBeenCalledTimes(1);
+    });
+
     it('reports a lost link from any reader', async () => {
       const inner = fake();
       inner.metadata.error = linkLostError();

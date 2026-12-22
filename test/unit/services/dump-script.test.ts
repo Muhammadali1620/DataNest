@@ -1,9 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import {
+  calledNames,
   commentLine,
   INSERT_CHARS,
   INSERT_ROWS,
   mentionedNames,
+  orderPieces,
   orderViews,
   RowBatcher,
   insertStatement,
@@ -118,6 +120,98 @@ describe('orderViews', () => {
 
   it('ignores a view that mentions its own name', () => {
     expect(orderViews([view('v', 'SELECT v FROM t')], 'sqlite').map((v) => v.name)).toEqual(['v']);
+  });
+});
+
+describe('calledNames (V17.4)', () => {
+  it('collects the names an opening parenthesis follows', () => {
+    expect(
+      calledNames('CHECK ([dbo].[Is Ok] ([a]) = 1 AND f /* x */ (2) > total) -- g(1)', 'mssql'),
+    ).toEqual(new Set(['check', 'is ok', 'f']));
+    expect(calledNames('x', undefined)).toEqual(new Set());
+  });
+});
+
+describe('orderPieces (V17.4)', () => {
+  const routine = (name: string, ...statements: string[]) => ({
+    kind: 'routine' as const,
+    name,
+    statements,
+  });
+  const view = (name: string, sql: string) => ({
+    kind: 'view' as const,
+    name,
+    statements: [`CREATE VIEW ${name} AS ${sql}`],
+  });
+  const names = (order: ReturnType<typeof orderPieces>) => ({
+    early: order.early.map((piece) => piece.name),
+    late: order.late.map((piece) => piece.name),
+  });
+  const orders = { name: 'orders', statements: ['CREATE TABLE orders (total int)'] };
+
+  it('puts a routine that names no table before the tables, one that does after', () => {
+    const pieces = [
+      routine('uses_table', 'CREATE FUNCTION uses_table(o orders) RETURNS int AS $$ x $$'),
+      routine('in_text', 'CREATE FUNCTION in_text() RETURNS int AS $$ SELECT 1 FROM orders $$'),
+      routine('through', 'CREATE FUNCTION through() BEGIN ATOMIC SELECT uses_table(NULL); END'),
+    ];
+    expect(names(orderPieces(pieces, [orders], 'postgres'))).toEqual({
+      early: ['in_text'],
+      late: ['uses_table', 'through'],
+    });
+  });
+
+  it('puts what a table calls first, with what that calls in turn', () => {
+    const pieces = [
+      routine('a_check', 'CREATE FUNCTION a_check(@x int) AS BEGIN RETURN dbo.z_part(@x) END'),
+      routine(
+        'z_part',
+        'CREATE FUNCTION z_part(@x int) AS BEGIN RETURN (SELECT 1 FROM orders) END',
+      ),
+      routine('other', 'CREATE FUNCTION other() AS BEGIN RETURN (SELECT 1 FROM orders) END'),
+    ];
+    const table = {
+      name: 'orders',
+      statements: ['CREATE TABLE orders (n int CHECK (dbo.a_check(n) = 1))'],
+    };
+    expect(names(orderPieces(pieces, [table], 'mssql'))).toEqual({
+      early: ['z_part', 'a_check'],
+      late: ['other'],
+    });
+  });
+
+  it('puts views and routines among each other by what they need', () => {
+    const pieces = [
+      routine('count_b', 'CREATE FUNCTION count_b() RETURNS TABLE AS RETURN SELECT * FROM b'),
+      view('a', 'SELECT * FROM count_b()'),
+      view('b', 'SELECT label(id) FROM orders'),
+      routine('label', 'CREATE FUNCTION label(@id int) AS BEGIN RETURN (SELECT 1 FROM orders) END'),
+    ];
+    expect(names(orderPieces(pieces, [orders], 'mssql'))).toEqual({
+      early: [],
+      late: ['label', 'b', 'count_b', 'a'],
+    });
+  });
+
+  it('does not take a column named like a routine for a call, except in Oracle', () => {
+    const pieces = [
+      view('v', 'SELECT today FROM orders'),
+      routine('today', 'CREATE FUNCTION today RETURN DATE IS BEGIN SELECT 1 FROM orders; END'),
+    ];
+    expect(names(orderPieces(pieces, [orders], 'mssql')).late).toEqual(['v', 'today']);
+    expect(names(orderPieces(pieces, [orders], 'oracle')).late).toEqual(['today', 'v']);
+  });
+
+  it('keeps every overload and every member of a circle, once', () => {
+    const pieces = [
+      routine('f', 'CREATE FUNCTION f(a orders) BEGIN ATOMIC SELECT g(1); END'),
+      routine('f', 'CREATE FUNCTION f(a orders, b int) RETURNS int'),
+      routine('g', 'CREATE FUNCTION g(a int) BEGIN ATOMIC SELECT f(NULL); END'),
+    ];
+    const order = names(orderPieces(pieces, [orders], 'postgres'));
+    expect(order.early).toEqual([]);
+    expect([...order.late].sort()).toEqual(['f', 'f', 'g']);
+    expect(orderPieces([], [], 'postgres')).toEqual({ early: [], late: [] });
   });
 });
 

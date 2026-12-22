@@ -36,6 +36,13 @@ export async function readPgDefinition(read: PgRowReader, object: ObjectRef): Pr
   }
 }
 
+/** What COMMENT ON calls a relation, by `relkind`. */
+const COMMENT_TARGETS: Readonly<Partial<Record<string, string>>> = {
+  v: 'VIEW',
+  m: 'MATERIALIZED VIEW',
+  f: 'FOREIGN TABLE',
+};
+
 /** Tables, views and materialized views: what `pg_class` says decides the frame. */
 async function relationDefinition(
   read: PgRowReader,
@@ -74,16 +81,18 @@ async function relationDefinition(
     const unlogged = text(row[2]) === 'u' ? 'UNLOGGED ' : '';
     const partition = optionalText(row[5]);
     const lines = [...(await columnLines(read, oid)), ...(await constraintLines(read, oid))];
+    const foreign = kind === 'f' ? await foreignTable(read, oid) : undefined;
     statements.push(
-      `CREATE ${unlogged}TABLE ${qualified} (\n${lines.map((line) => `  ${line}`).join(',\n')}\n)` +
-        (partition === undefined ? '' : ` PARTITION BY ${partition}`),
+      `CREATE ${foreign === undefined ? unlogged : 'FOREIGN '}TABLE ${qualified} (\n${lines.map((line) => `  ${line}`).join(',\n')}\n)` +
+        (partition === undefined ? '' : ` PARTITION BY ${partition}`) +
+        (foreign === undefined ? '' : ` ${foreign.clause}`),
     );
   }
   if (kind !== 'v') {
     statements.push(...(await indexStatements(read, oid)));
   }
   const comment = optionalText(row[3]);
-  const target = kind === 'v' ? 'VIEW' : kind === 'm' ? 'MATERIALIZED VIEW' : 'TABLE';
+  const target = COMMENT_TARGETS[kind] ?? 'TABLE';
   if (comment !== undefined) {
     statements.push(`COMMENT ON ${target} ${qualified} IS ${literal(comment)}`);
   }
@@ -92,14 +101,73 @@ async function relationDefinition(
   return statements;
 }
 
+/**
+ * The identity of a column, unless it is a partition's that numbers by its parent's
+ * (PostgreSQL 17): such a partition has no sequence and cannot be attached with an identity.
+ */
+const OWN_IDENTITY = `CASE WHEN a.attidentity::text <> '' AND NOT EXISTS (
+              SELECT 1 FROM pg_depend own
+              WHERE own.classid = 'pg_class'::regclass AND own.refclassid = 'pg_class'::regclass
+                AND own.refobjid = a.attrelid AND own.refobjsubid = a.attnum AND own.deptype = 'i')
+              THEN '' ELSE a.attidentity::text END`;
+
+/** `(name 'value', …)` of a foreign table, one of its columns or its server. */
+const OPTIONS_SQL = (options: string): string =>
+  `(SELECT string_agg(quote_ident(o.option_name) || ' ' || quote_literal(o.option_value), ', ')
+    FROM pg_options_to_table(${options}) o)`;
+
+/** `SERVER … OPTIONS (…)` of a foreign table, and the statements that make its server. */
+export async function foreignTable(
+  read: PgRowReader,
+  oid: string,
+): Promise<{ clause: string; server: string[] }> {
+  const [row] = await read(
+    `SELECT s.srvname, ${OPTIONS_SQL('ft.ftoptions')}, s.srvtype, s.srvversion,
+            w.fdwname, ${OPTIONS_SQL('s.srvoptions')}, e.extname, en.nspname
+     FROM pg_foreign_table ft
+     JOIN pg_foreign_server s ON s.oid = ft.ftserver
+     JOIN pg_foreign_data_wrapper w ON w.oid = s.srvfdw
+     LEFT JOIN pg_depend d ON d.classid = 'pg_foreign_data_wrapper'::regclass
+       AND d.objid = w.oid AND d.refclassid = 'pg_extension'::regclass AND d.deptype = 'e'
+     LEFT JOIN pg_extension e ON e.oid = d.refobjid
+     LEFT JOIN pg_namespace en ON en.oid = e.extnamespace
+     WHERE ft.ftrelid = $1::oid`,
+    [oid],
+  );
+  const server = quoteIdentifier(text(row?.[0]));
+  const options = (value: unknown): string => {
+    const list = optionalText(value);
+    return list === undefined ? '' : ` OPTIONS (${list})`;
+  };
+  const type = optionalText(row?.[2]);
+  const version = optionalText(row?.[3]);
+  const extension = optionalText(row?.[6]);
+  return {
+    clause: `SERVER ${server}${options(row?.[1])}`,
+    // Who may use the server, and with which password, is not part of a script.
+    server: [
+      ...(extension === undefined
+        ? []
+        : [
+            `CREATE EXTENSION IF NOT EXISTS ${quoteIdentifier(extension)} WITH SCHEMA ${quoteIdentifier(text(row?.[7]))}`,
+          ]),
+      `CREATE SERVER IF NOT EXISTS ${server}${type === undefined ? '' : ` TYPE ${literal(type)}`}${
+        version === undefined ? '' : ` VERSION ${literal(version)}`
+      } FOREIGN DATA WRAPPER ${quoteIdentifier(text(row?.[4]))}${options(row?.[5])}`,
+    ],
+  };
+}
+
 export async function columnLines(read: PgRowReader, oid: string): Promise<string[]> {
+  const cockroach = read.server?.flavor === 'cockroach';
   const rows = await read(
     `SELECT a.attname, format_type(a.atttypid, a.atttypmod), a.attnotnull,
-            pg_get_expr(d.adbin, d.adrelid), a.attidentity::text, ${generatedColumnSql(read.server)},
+            pg_get_expr(d.adbin, d.adrelid), ${cockroach ? 'a.attidentity::text' : OWN_IDENTITY}, ${generatedColumnSql(read.server)},
             CASE WHEN a.attcollation <> 0 AND a.attcollation <> t.typcollation
               THEN (SELECT quote_ident(cn.nspname) || '.' || quote_ident(co.collname)
                     FROM pg_collation co JOIN pg_namespace cn ON cn.oid = co.collnamespace
-                    WHERE co.oid = a.attcollation) END
+                    WHERE co.oid = a.attcollation) END,
+            ${cockroach ? 'NULL' : OPTIONS_SQL('a.attfdwoptions')}
      FROM pg_attribute a
      JOIN pg_type t ON t.oid = a.atttypid
      LEFT JOIN pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum
@@ -113,6 +181,10 @@ export async function columnLines(read: PgRowReader, oid: string): Promise<strin
     const generated = text(row[5]);
     const collation = optionalText(row[6]);
     let line = `${quoteIdentifier(text(row[0]))} ${text(row[1])}`;
+    const options = optionalText(row[7]);
+    if (options !== undefined) {
+      line += ` OPTIONS (${options})`;
+    }
     if (collation !== undefined) {
       line += ` COLLATE ${collation}`;
     }
@@ -188,15 +260,27 @@ export async function columnComments(
 }
 
 export async function tableTriggers(read: PgRowReader, oid: string): Promise<string[]> {
+  return (await triggersOf(read, oid)).map((trigger) => trigger.sql);
+}
+
+/** The table's triggers; `inherited` ones the server made for a partition of their table. */
+export async function triggersOf(
+  read: PgRowReader,
+  oid: string,
+): Promise<{ sql: string; inherited: boolean }[]> {
   if (!printsTriggers(read.server)) {
     return [];
   }
   const rows = await read(
-    `SELECT pg_get_triggerdef(oid, true) FROM pg_trigger
-     WHERE tgrelid = $1::oid AND NOT tgisinternal ORDER BY tgname`,
+    `SELECT pg_get_triggerdef(t.oid, true),
+            EXISTS (SELECT 1 FROM pg_depend d
+                    WHERE d.classid = 'pg_trigger'::regclass AND d.objid = t.oid
+                      AND d.refclassid = 'pg_trigger'::regclass)
+     FROM pg_trigger t
+     WHERE t.tgrelid = $1::oid AND NOT t.tgisinternal ORDER BY t.tgname`,
     [oid],
   );
-  return rows.map((row) => text(row[0]));
+  return rows.map((row) => ({ sql: text(row[0]), inherited: row[1] === true }));
 }
 
 /**

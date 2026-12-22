@@ -40,6 +40,8 @@ export class MetadataCache {
     const stats = reader.tableStats?.bind(reader);
     const choices = reader.tableOptionChoices?.bind(reader);
     const current = reader.currentScope?.bind(reader);
+    const plan = reader.rowsPlan?.bind(reader);
+    const positions = reader.sequencePositions?.bind(reader);
     return {
       // Where the session stands is asked every time: any statement may move it.
       ...(current === undefined ? {} : { currentScope: current }),
@@ -117,6 +119,8 @@ export class MetadataCache {
       // A dump reads inside its own snapshot, never from what an earlier look cached.
       getTableDump: async (table) => await reader.getTableDump(table),
       listTypeDumps: async (scope, tables) => await reader.listTypeDumps(scope, tables),
+      ...(plan === undefined ? {} : { rowsPlan: plan }),
+      ...(positions === undefined ? {} : { sequencePositions: positions }),
     };
   }
 

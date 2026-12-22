@@ -72,6 +72,7 @@ export function splitScript(
   const body = new TriggerBody(sql, syntax.triggerBodies);
   const batch = new TsqlBody(sql, syntax.batchSeparator);
   const plsql = new PlsqlBody(sql, syntax.slashTerminator);
+  const atomic = new AtomicBody(sql, syntax.atomicBodies === true);
 
   const push = (start: number, end: number): void => {
     const statement = trimmed(sql, start, end, syntax);
@@ -81,6 +82,7 @@ export function splitScript(
     body.reset();
     batch.reset();
     plsql.reset();
+    atomic.reset();
   };
 
   while (index < tokens.length) {
@@ -133,10 +135,12 @@ export function splitScript(
     body.see(token);
     batch.see(tokens, index);
     plsql.see(token);
+    atomic.see(token);
     const terminator =
       body.open ||
       batch.open ||
       plsql.open ||
+      atomic.open ||
       (batch.enabled && continuesWithElse(sql, tokens, index))
         ? undefined
         : matchDelimiter(sql, token, delimiter);
@@ -364,6 +368,49 @@ class TriggerBody {
   reset(): void {
     this.words = [];
     this.inTrigger = false;
+    this.depth = 0;
+  }
+}
+
+/**
+ * `CREATE FUNCTION … BEGIN ATOMIC …; …; END`, a body in SQL itself (PostgreSQL 14). Only
+ * `BEGIN ATOMIC` opens it, so a plain `BEGIN;` stays a statement; `CASE … END` nests.
+ */
+class AtomicBody {
+  private first: string | undefined;
+  private previous = '';
+  private depth = 0;
+
+  constructor(
+    private readonly sql: string,
+    private readonly enabled: boolean,
+  ) {}
+
+  get open(): boolean {
+    return this.depth > 0;
+  }
+
+  see(token: Token): void {
+    if (!this.enabled || isTrivia(token)) {
+      return;
+    }
+    const word = token.kind === 'word' ? textOf(this.sql, token).toUpperCase() : '';
+    this.first ??= word;
+    if (this.depth > 0) {
+      if (word === 'CASE') {
+        this.depth += 1;
+      } else if (word === 'END') {
+        this.depth -= 1;
+      }
+    } else if (this.first === 'CREATE' && word === 'ATOMIC' && this.previous === 'BEGIN') {
+      this.depth = 1;
+    }
+    this.previous = word;
+  }
+
+  reset(): void {
+    this.first = undefined;
+    this.previous = '';
     this.depth = 0;
   }
 }

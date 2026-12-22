@@ -178,8 +178,11 @@ describe('MssqlMetadata', () => {
     );
   });
 
-  it('has no user types to dump', async () => {
-    expect(await metadata({}).reader.listTypeDumps()).toEqual([]);
+  it('reads types, row plans and sequences for a dump (V17.4)', async () => {
+    const { reader } = metadata({});
+    expect(await reader.listTypeDumps({ schema: 'dbo' })).toEqual([]);
+    expect(await reader.rowsPlan(products)).toEqual({});
+    expect(await reader.sequencePositions([products], [])).toEqual([]);
   });
 
   it('passes on errors of the catalog', async () => {

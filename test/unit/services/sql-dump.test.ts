@@ -67,12 +67,12 @@ class Harness {
     ];
     metadata.typeDumps = [{ name: 'mood', create: 'CREATE TYPE mood', drop: 'DROP TYPE mood' }];
     this.session.rowsFor = (sql) => (sql.startsWith('SELECT') ? this.rows : undefined);
-    // Like PostgreSQL: routines first, schemas created when missing.
+    // Like PostgreSQL: a routine is placed by what it needs, schemas created when missing.
     this.driver.dialect = {
       ...this.driver.dialect,
       dump: {
         ...this.driver.dialect.dump,
-        routinesFirst: true,
+        routinesFirst: false,
         createSchema: (name) => `CREATE SCHEMA ${name}`,
       },
     };
@@ -147,16 +147,16 @@ describe('SqlDumper', () => {
       'DROP TYPE mood;',
       'CREATE SCHEMA sales;',
       'CREATE TYPE mood;',
-      'CREATE FUNCTION total() …;',
       'CREATE SEQUENCE invoice_seq;',
       'CREATE SEQUENCE orders_id_seq;',
+      'CREATE FUNCTION total() …;',
       'CREATE TABLE orders (…);',
       'INSERT INTO "orders"',
       'RESET orders.id;',
-      'ALTER TABLE orders ADD CONSTRAINT fk;',
-      'CREATE TRIGGER tr;',
       'CREATE VIEW base',
       'CREATE VIEW top',
+      'ALTER TABLE orders ADD CONSTRAINT fk;',
+      'CREATE TRIGGER tr;',
       'FOOTER;',
     ];
     const positions = order.map((piece) => harness.at(piece));
@@ -164,14 +164,180 @@ describe('SqlDumper', () => {
     expect(report).toMatchObject({ tables: 1, views: 2, objects: 3, rows: 2, skipped: [] });
   });
 
-  it('puts routines after the views where the dialect wants them last', async () => {
+  it('puts a routine among the views by what it needs, and drops it the other way round', async () => {
     const harness = new Harness();
+    const { definitions } = harness.session.metadata;
+    definitions.set('function:total', ['CREATE FUNCTION total(o base) …']);
+    definitions.set('view:top', ['CREATE VIEW top AS SELECT total(o) FROM base o']);
+    await harness.dumper().dump(harness.request());
+    const order = [
+      'DROP VIEW IF EXISTS "top";',
+      'DROP FUNCTION IF EXISTS "total";',
+      'DROP VIEW IF EXISTS "base";',
+      'DROP TABLE IF EXISTS "orders";',
+      'CREATE VIEW base',
+      'CREATE FUNCTION total(o base)',
+      'CREATE VIEW top',
+    ].map((piece) => harness.at(piece));
+    expect(order).toEqual([...order].sort((a, b) => a - b));
+  });
+
+  it('puts every routine before the tables where bodies are not checked', async () => {
+    const harness = new Harness();
+    harness.session.metadata.definitions.set('function:total', [
+      'CREATE FUNCTION total() RETURN (SELECT 1 FROM base, orders)',
+    ]);
     harness.driver.dialect = {
       ...harness.driver.dialect,
-      dump: { ...harness.driver.dialect.dump, routinesFirst: false },
+      dump: { ...harness.driver.dialect.dump, routinesFirst: true },
     };
     await harness.dumper().dump(harness.request());
-    expect(harness.at('CREATE FUNCTION total()')).toBeGreaterThan(harness.at('CREATE VIEW top'));
+    expect(harness.at('CREATE FUNCTION total()')).toBeLessThan(harness.at('CREATE TABLE orders'));
+  });
+
+  describe('tables that are not on their own (V17.4)', () => {
+    const plain = (name: string) => ({
+      before: [],
+      create: [`CREATE TABLE ${name} (…)`],
+      after: [`AFTER ${name}`],
+      owns: [],
+    });
+
+    function partitioned(): Harness {
+      const harness = new Harness();
+      const { metadata } = harness.session;
+      metadata.tableDumps.set('parent', plain('parent'));
+      metadata.tableDumps.set('a_part', {
+        ...plain('a_part'),
+        links: [
+          {
+            to: { schema: 'sales', name: 'parent' },
+            statements: ['ATTACH a_part'],
+            otherwise: ['KEYS OF a_part'],
+          },
+        ],
+      });
+      metadata.tableDumps.set('far', { ...plain('far'), drop: 'DROP FOREIGN TABLE far' });
+      metadata.rowsPlan = (table) =>
+        Promise.resolve(
+          table.name === 'parent'
+            ? {
+                skip: true,
+                partitions: [
+                  { schema: 'sales', name: 'a_part' },
+                  { schema: 'old', name: 'far' },
+                ],
+              }
+            : {},
+        );
+      return harness;
+    }
+
+    it('takes partitions along with their parent and reads each row once', async () => {
+      const harness = partitioned();
+      const report = await harness
+        .dumper()
+        .dump(
+          harness.request({ wholeScope: false, relations: [{ name: 'parent', kind: 'table' }] }),
+        );
+      expect(report.tables).toBe(3);
+      expect(report.rows).toBe(4);
+      expect(harness.sink.text).not.toContain('INSERT INTO "parent"');
+      const order = [
+        'DROP FOREIGN TABLE far;',
+        'DROP TABLE IF EXISTS "parent", "a_part";',
+        'CREATE SCHEMA sales;',
+        'CREATE SCHEMA old;',
+        'CREATE TABLE a_part',
+        'INSERT INTO "a_part"',
+        'ATTACH a_part;',
+        'AFTER parent;',
+      ].map((piece) => harness.at(piece));
+      expect(order).toEqual([...order].sort((a, b) => a - b));
+      expect(harness.sink.text).not.toContain('KEYS OF a_part');
+    });
+
+    it('does not take a partition twice when it was chosen as well', async () => {
+      const harness = partitioned();
+      const report = await harness.dumper().dump(
+        harness.request({
+          wholeScope: false,
+          relations: [
+            { name: 'a_part', kind: 'table' },
+            { name: 'parent', kind: 'table' },
+          ],
+        }),
+      );
+      expect(report.tables).toBe(3);
+      expect(harness.sink.text.match(/CREATE TABLE a_part/gu)).toHaveLength(1);
+    });
+
+    it('writes what a partition needs on its own when its parent is not there', async () => {
+      const harness = partitioned();
+      await harness
+        .dumper()
+        .dump(
+          harness.request({ wholeScope: false, relations: [{ name: 'a_part', kind: 'table' }] }),
+        );
+      expect(harness.sink.text).toContain('KEYS OF a_part;');
+      expect(harness.sink.text).not.toContain('ATTACH a_part');
+    });
+
+    it('reads the rows from where the plan says, with the columns it can write', async () => {
+      const harness = new Harness();
+      harness.session.metadata.rowsPlan = () =>
+        Promise.resolve({
+          from: 'ONLY "orders"',
+          writable: ['twice'],
+          open: ['OPEN orders'],
+          close: ['CLOSE orders'],
+        });
+      await harness.dumper().dump(harness.request({ content: 'data' }));
+      expect(harness.session.executed).toContain('SELECT "id", "name", "twice" FROM ONLY "orders"');
+      const order = ['OPEN orders;', 'INSERT INTO "orders"', 'CLOSE orders;'].map((piece) =>
+        harness.at(piece),
+      );
+      expect(order).toEqual([...order].sort((a, b) => a - b));
+      // A script that creates the table needs neither.
+      const whole = new Harness();
+      whole.session.metadata.rowsPlan = harness.session.metadata.rowsPlan;
+      await whole.dumper().dump(whole.request());
+      expect(whole.sink.text).not.toContain('OPEN orders');
+      expect(whole.sink.text).not.toContain('CLOSE orders');
+    });
+  });
+
+  describe('where sequences stand (V17.4)', () => {
+    function positioned(): { harness: Harness; asked: unknown[] } {
+      const harness = new Harness();
+      const asked: unknown[] = [];
+      harness.session.metadata.sequencePositions = (tables, sequences) => {
+        asked.push([tables.map((table) => table.name), sequences.map((item) => item.name)]);
+        return Promise.resolve(['MOVE invoice_seq']);
+      };
+      return { harness, asked };
+    }
+
+    it('is written after the rows, instead of a guess from the highest value', async () => {
+      const { harness, asked } = positioned();
+      await harness.dumper().dump(harness.request());
+      expect(asked).toEqual([[['orders'], ['invoice_seq']]]);
+      expect(harness.at('MOVE invoice_seq;')).toBeGreaterThan(harness.at('INSERT INTO "orders"'));
+      expect(harness.sink.text).not.toContain('RESET orders.id');
+    });
+
+    it('goes with the rows, not with the structure', async () => {
+      const structure = positioned();
+      await structure.harness.dumper().dump(structure.harness.request({ content: 'structure' }));
+      expect(structure.asked).toEqual([]);
+      const data = positioned();
+      await data.harness.dumper().dump(data.harness.request({ content: 'data' }));
+      expect(data.harness.sink.text).toContain('MOVE invoice_seq;');
+      expect(data.harness.sink.text).not.toContain('CREATE SEQUENCE');
+      const chosen = positioned();
+      await chosen.harness.dumper().dump(chosen.harness.request({ wholeScope: false }));
+      expect(chosen.asked).toEqual([[['orders'], []]]);
+    });
   });
 
   it('leaves out sequences a dumped table owns, and the owner of the others', async () => {

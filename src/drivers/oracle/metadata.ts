@@ -19,10 +19,12 @@ import type {
 } from '../../core/model/objects';
 import { tableStats } from '../common/stats';
 import { splitStatements } from '../../core/sql/split';
-import type { MetadataReader, TableDump, TypeDump } from '../driver';
+import { isTrivia, syntaxOf, textOf, tokenize } from '../../core/sql/tokenizer';
+import type { MetadataReader, TableDump, TableRowsPlan, TypeDump } from '../driver';
 import { groupForeignKeys, groupIndexes, groupKeys } from '../common/keys';
 import { msg } from '../../core/user-message';
 import { oracleChecks } from './checks';
+import { quoteIdentifier, quoteTable } from './quote';
 
 /** Runs one dictionary query with `:name` binds and returns its rows. */
 export type OracleRowReader = (sql: string, binds?: Record<string, string>) => Promise<unknown[][]>;
@@ -85,6 +87,21 @@ function transforms(refConstraints: boolean): string {
 /** The statements of DDL that DBMS_METADATA joined into one text. */
 function statementsOf(ddl: string): string[] {
   return splitStatements(ddl, 'oracle').map((statement) => statement.text.trim());
+}
+
+/** `GENERATED ALWAYS AS IDENTITY` as BY DEFAULT; a computed column has `AS (…)` there. */
+export function byDefaultIdentity(sql: string): string {
+  const tokens = tokenize(sql, syntaxOf('oracle')).filter((token) => !isTrivia(token));
+  const at = tokens.findIndex((_token, index) =>
+    ['GENERATED', 'ALWAYS', 'AS', 'IDENTITY'].every((word, offset) => {
+      const token = tokens[index + offset];
+      return token?.kind === 'word' && textOf(sql, token).toUpperCase() === word;
+    }),
+  );
+  const always = tokens[at + 1];
+  return at < 0 || always === undefined
+    ? sql
+    : `${sql.slice(0, always.start)}BY DEFAULT${sql.slice(always.end)}`;
 }
 
 /** Oracle reads an unquoted name in upper case; one with lower-case letters needs a look. */
@@ -394,7 +411,56 @@ export class OracleMetadata implements MetadataReader {
   async getTableDump(written: TableRef): Promise<TableDump> {
     const table = await this.named(written);
     const parts = await this.tableParts(table, false);
-    return { before: [], create: parts.create, after: parts.after, owns: parts.owns };
+    const identity = await this.identityMode(table);
+    return {
+      before: [],
+      // GENERATED ALWAYS takes no value of ours, so the column becomes that after the rows.
+      create: identity?.always === true ? parts.create.map(byDefaultIdentity) : parts.create,
+      after: [...(identity === undefined ? [] : [identity.restore]), ...parts.after],
+      owns: parts.owns,
+    };
+  }
+
+  /** Rows with their numbers go into an identity column only while it takes them. */
+  async rowsPlan(written: TableRef): Promise<TableRowsPlan> {
+    const table = await this.named(written);
+    const identity = await this.identityMode(table);
+    return identity === undefined
+      ? {}
+      : { ...(identity.always ? { open: [identity.accept] } : {}), close: [identity.restore] };
+  }
+
+  /**
+   * The identity column of a table (Oracle allows one) unless it is a plain BY DEFAULT,
+   * which is what resetting its number after the rows leaves behind.
+   */
+  private async identityMode(
+    table: TableRef,
+  ): Promise<{ always: boolean; accept: string; restore: string } | undefined> {
+    const [row] = await this.read(
+      `SELECT i.column_name, i.generation_type, c.default_on_null
+       FROM all_tab_identity_cols i
+       JOIN all_tab_cols c ON c.owner = i.owner AND c.table_name = i.table_name
+                          AND c.column_name = i.column_name
+       WHERE i.owner = ${OWNER} AND i.table_name = :name`,
+      { owner: owner(table), name: table.name },
+    );
+    const always = text(row?.[1]) === 'ALWAYS';
+    const onNull = text(row?.[2]) === 'YES';
+    if (row === undefined || (!always && !onNull)) {
+      return undefined;
+    }
+    const target = quoteTable({
+      ...(table.schema === undefined ? {} : { schema: table.schema }),
+      name: table.name,
+    });
+    const modify = (mode: string): string =>
+      `ALTER TABLE ${target} MODIFY (${quoteIdentifier(text(row[0]))} GENERATED ${mode} AS IDENTITY)`;
+    return {
+      always,
+      accept: modify('BY DEFAULT'),
+      restore: modify(always ? 'ALWAYS' : 'BY DEFAULT ON NULL'),
+    };
   }
 
   listTypeDumps(): Promise<TypeDump[]> {

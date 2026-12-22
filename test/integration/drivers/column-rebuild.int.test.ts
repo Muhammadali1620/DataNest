@@ -74,6 +74,8 @@ describe('PostgreSQL column move by a rebuild script', () => {
       CREATE TRIGGER trg_touch BEFORE INSERT ON ${SCHEMA}.orders FOR EACH ROW EXECUTE FUNCTION ${SCHEMA}.touch();
       INSERT INTO ${SCHEMA}.users VALUES (1), (2);
       INSERT INTO ${SCHEMA}.orders (user_id, code, note) VALUES (1, 'a', 'one'), (2, 'b', NULL), (1, 'c', '');
+      -- What the trigger would fill in again if it saw the rows come back.
+      UPDATE ${SCHEMA}.orders SET note = NULL WHERE code = 'b';
       INSERT INTO ${SCHEMA}.items VALUES (1, 1), (2, 3);
       `,
     );

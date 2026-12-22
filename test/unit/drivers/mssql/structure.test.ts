@@ -31,6 +31,19 @@ const reader = {
 };
 
 describe('readMssqlStructure', () => {
+  it('counts a column only the server fills as a computed one (V17.4)', async () => {
+    const { read, asked } = catalog({
+      [RELATION]: [['42', null, null]],
+      [COLUMNS]: [
+        ['id', 'int', false, null, false, false, null, null, 0],
+        ['version', 'timestamp', false, null, false, false, null, null, 1],
+      ],
+    });
+    const { columns } = await readMssqlStructure(read, { name: 't' }, reader);
+    expect(columns.map((column) => column.generated)).toEqual([false, true]);
+    expect(asked.some((query) => query.sql.includes('GeneratedAlwaysType'))).toBe(true);
+  });
+
   it('reads columns with unwrapped defaults, identities, computed columns and descriptions', async () => {
     const { read, asked } = catalog({
       [RELATION]: [['42', 'Shop table', 'PK_t']],

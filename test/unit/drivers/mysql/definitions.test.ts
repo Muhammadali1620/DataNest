@@ -1,6 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import type { ObjectKind } from '../../../../src/core/model/objects';
-import { readMysqlDefinition } from '../../../../src/drivers/mysql/definitions';
+import {
+  readMysqlDefinition,
+  withoutSequenceDatabase,
+} from '../../../../src/drivers/mysql/definitions';
 
 /** A reader that records statements and answers with fixed rows. */
 function reader(rows: unknown[][]) {
@@ -73,6 +76,25 @@ describe('readMysqlDefinition', () => {
     const failing = () => Promise.reject(new Error('gone'));
     await expect(readMysqlDefinition(failing, { kind: 'table', name: 't' })).rejects.toThrow(
       'gone',
+    );
+  });
+});
+
+describe('withoutSequenceDatabase (V17.4)', () => {
+  it('drops the database in front of a sequence, and only there', () => {
+    const sql =
+      "CREATE TABLE `t` (`id` int DEFAULT nextval(`shop`.`s`), `shop` int COMMENT 'nextval(`shop`.`s`)', `b` int DEFAULT (NEXTVAL( `shop`.`r`) + `shop`.`x`))";
+    expect(withoutSequenceDatabase(sql, 'shop')).toBe(
+      "CREATE TABLE `t` (`id` int DEFAULT nextval(`s`), `shop` int COMMENT 'nextval(`shop`.`s`)', `b` int DEFAULT (NEXTVAL( `r`) + `shop`.`x`))",
+    );
+  });
+
+  it('leaves a sequence of another database and a table without any alone', () => {
+    const other = 'CREATE TABLE t (id int DEFAULT nextval(`other`.`s`))';
+    expect(withoutSequenceDatabase(other, 'shop')).toBe(other);
+    expect(withoutSequenceDatabase(other, undefined)).toBe(other);
+    expect(withoutSequenceDatabase('CREATE TABLE `shop`.`t`', 'shop')).toBe(
+      'CREATE TABLE `shop`.`t`',
     );
   });
 });

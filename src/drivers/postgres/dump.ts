@@ -30,7 +30,7 @@ export const postgresDump: DumpDialect = {
   ],
   footer: ['RESET search_path', 'RESET check_function_bodies', 'RESET client_min_messages'],
   keysAfterData: true,
-  routinesFirst: true,
+  routinesFirst: false,
   createSchema: (name) => `CREATE SCHEMA IF NOT EXISTS ${quoteIdentifier(name)}`,
   insert: (quotedTable, quotedColumns, rows, identity) =>
     `INSERT INTO ${quotedTable} (${quotedColumns.join(', ')})${

@@ -170,6 +170,8 @@ describe('rebuildReorderScript — PostgreSQL', () => {
   it('creates again the checks and the triggers', () => {
     expect(text).toContain('ADD CONSTRAINT "positive" CHECK ((seq > 0))');
     expect(text).toContain('CREATE TRIGGER trg_audit BEFORE INSERT ON orders;');
+    // The rows that come back are not new ones for it (V17.4).
+    expect(text.indexOf('CREATE TRIGGER trg_audit')).toBeGreaterThan(text.indexOf('INSERT INTO'));
   });
 
   it('adds back foreign keys of other tables with their actions', () => {

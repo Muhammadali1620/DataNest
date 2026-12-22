@@ -156,8 +156,9 @@ export interface DumpDialect {
   readonly header: readonly string[];
   readonly footer: readonly string[];
   /**
-   * Functions and procedures go before the tables: column defaults and checks may
-   * call them, and their bodies are not checked at creation (PostgreSQL).
+   * All functions and procedures go before the tables, because nothing they name has to
+   * exist when they are created (MySQL). Elsewhere the dump puts each one after what it
+   * needs and before what calls it.
    */
   readonly routinesFirst: boolean;
   /**
@@ -188,7 +189,8 @@ export interface DumpDialect {
   ): string;
   /**
    * After a table's rows: moves the sequence behind a column past the highest value,
-   * so new rows do not collide. Absent where inserting does that by itself.
+   * so new rows do not collide. Absent where inserting does that by itself. A dump uses it
+   * only where the reader has no `sequencePositions`, which are exact.
    */
   readonly resetSequence?: (table: TableRef, column: string) => string;
   /** DROP … IF EXISTS of tables or views, in as few statements as the database allows. */
@@ -308,9 +310,47 @@ export interface TableDump {
   readonly after: readonly string[];
   /** Objects the parts above already create, so a dump does not write them twice. */
   readonly owns: readonly ObjectRef[];
+  /** What ties the table to others; runs once every table is filled, before `after`. */
+  readonly links?: readonly TableLink[];
+  /** Its own DROP … IF EXISTS, where DROP TABLE is not for it (a PostgreSQL foreign table). */
+  readonly drop?: string;
 }
 
-/** A user-defined type a dump creates before the tables (PostgreSQL enums and domains). */
+/** A tie between two tables of a dump: a partition and its parent, a table and its history. */
+export interface TableLink {
+  readonly to: TableRef;
+  /** When that table is in the dump as well. */
+  readonly statements: readonly string[];
+  /** When it is not. */
+  readonly otherwise?: readonly string[];
+}
+
+/** What a dump has to know about a table's rows that its columns do not say (V17.4). */
+export interface TableRowsPlan {
+  /**
+   * The table holds no rows of its own: they are in its partitions, or on another server
+   * (a foreign table).
+   */
+  readonly skip?: boolean;
+  /** Its partitions; a dump of the table takes them along. */
+  readonly partitions?: readonly TableRef[];
+  /** What to read the rows from, already quoted, when the name alone would bring others. */
+  readonly from?: string;
+  /** Columns the server fills by itself, which the script can still write: see `open`. */
+  readonly writable?: readonly string[];
+  /**
+   * For a script that finds the table in place: what lets the rows in, before the first row
+   * of the dump, and what puts the table back after the last one. A script that creates the
+   * table has both in its `TableDump`.
+   */
+  readonly open?: readonly string[];
+  readonly close?: readonly string[];
+}
+
+/**
+ * A user-defined type a dump creates before the tables (PostgreSQL enums, domains and
+ * composite types, SQL Server alias types), in an order they can be created in.
+ */
 export interface TypeDump {
   readonly name: string;
   readonly create: string;
@@ -368,6 +408,16 @@ export interface MetadataReader {
    * where the database has none of its own (types live in the columns).
    */
   listTypeDumps(scope: ObjectScope, tables?: readonly string[]): Promise<TypeDump[]>;
+  /** How a dump carries the table's rows; absent where every table keeps its own (V17.4). */
+  rowsPlan?(table: TableRef): Promise<TableRowsPlan>;
+  /**
+   * Statements that put sequences where they stand now: the ones that number columns of
+   * these tables, and these sequences. Absent where the rows or the definitions carry it.
+   */
+  sequencePositions?(
+    tables: readonly TableRef[],
+    sequences: readonly ObjectRef[],
+  ): Promise<string[]>;
 }
 
 /**

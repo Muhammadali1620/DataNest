@@ -7,7 +7,7 @@ import type { Session } from '../../../src/drivers/driver';
 import { driver } from '../../../src/drivers/mssql';
 import type { SessionTarget } from '../../../src/services/connection-manager';
 import { type ScriptChunk, ScriptRunner } from '../../../src/services/script-runner';
-import { SqlDumper } from '../../../src/services/sql-dump';
+import { type DumpContent, SqlDumper } from '../../../src/services/sql-dump';
 import type { ResolvedConnectionConfig } from '../../../src/shared/connection';
 import { testDatabase } from '../../helpers/databases';
 import { firstColumn, runAll } from '../../helpers/driver-run';
@@ -54,16 +54,26 @@ async function use<T>(database: string | undefined, run: (session: Session) => P
   }
 }
 
-async function dump(schema: string, options: { dropFirst?: boolean } = {}): Promise<string> {
+interface DumpOptions {
+  readonly dropFirst?: boolean;
+  readonly database?: string;
+  readonly only?: readonly string[];
+  readonly content?: DumpContent;
+}
+
+async function dump(schema: string, options: DumpOptions = {}): Promise<string> {
+  const { database, only } = options;
   const scope = { schema };
-  const relations = await use(undefined, async (session) => session.metadata.listTables(scope));
+  const relations = (
+    await use(database, async (session) => session.metadata.listTables(scope))
+  ).filter((table) => only?.includes(table.name) !== false);
   let script = '';
   await new SqlDumper({ manager: manager(), logger: new RecordingLogger() }).dump({
-    target: { connectionId: 'c' },
+    target: { connectionId: 'c', ...(database === undefined ? {} : { database }) },
     scope,
     relations,
-    wholeScope: true,
-    content: 'all',
+    wholeScope: only === undefined,
+    content: options.content ?? 'all',
     dropFirst: options.dropFirst ?? true,
     sink: {
       write: (text: string) => {
@@ -178,4 +188,159 @@ describe('dumps of SQL Server', () => {
       await rowsOf(undefined, 'inventory.stock_levels'),
     );
   });
+});
+
+describe('dumps of what a plain table is not (V17.4)', () => {
+  const SOURCE = 'datanest_dump_source';
+  const READ = `SELECT id, phone, note, [from], till, CONVERT(varchar(30), [from], 121) FROM shop.people`;
+  const HISTORY = `SELECT id, phone, CONVERT(varchar(30), [from], 121), CONVERT(varchar(30), till, 121) FROM shop.a_people_was`;
+
+  const run = async (database: string, ...statements: string[]): Promise<void> => {
+    await use(database, async (session) => {
+      for (const sql of statements) {
+        await runAll(session, sql);
+      }
+    });
+  };
+  const rows = async (database: string, sql: string): Promise<string[]> =>
+    await use(database, async (session) =>
+      (await runAll(session, sql)).rows.map((row) => JSON.stringify(row)).sort(),
+    );
+  const remake = async (database: string): Promise<void> => {
+    await run(
+      'master',
+      `IF DB_ID('${database}') IS NOT NULL ALTER DATABASE ${database} SET SINGLE_USER WITH ROLLBACK IMMEDIATE`,
+      `DROP DATABASE IF EXISTS ${database}`,
+      `CREATE DATABASE ${database}`,
+    );
+  };
+  const shape = async (database: string): Promise<string[]> =>
+    await rows(
+      database,
+      `SELECT t.name, t.temporal_type_desc, OBJECT_NAME(t.history_table_id), c.name, y.name,
+              c.is_nullable, c.is_hidden, c.generated_always_type_desc
+       FROM sys.tables t JOIN sys.columns c ON c.object_id = t.object_id
+       JOIN sys.types y ON y.user_type_id = c.user_type_id`,
+    );
+
+  beforeAll(async () => {
+    await remake(SOURCE);
+    await remake(RESTORE);
+    await run(
+      SOURCE,
+      'CREATE SCHEMA shop',
+      'CREATE TYPE shop.Phone FROM varchar(20) NOT NULL',
+      'CREATE TYPE shop.Unused FROM decimal(9, 3)',
+      `CREATE TYPE shop.IdList AS TABLE (id int NOT NULL PRIMARY KEY, code nvarchar(10) NULL CHECK (code <> N''))`,
+      'CREATE SEQUENCE shop.numbers AS int START WITH 5 INCREMENT BY 2',
+      'CREATE SEQUENCE shop.unused AS int START WITH 9',
+      'CREATE SEQUENCE shop.round AS tinyint START WITH 3 MINVALUE 1 MAXVALUE 3 CYCLE',
+      'CREATE FUNCTION shop.positive(@x int) RETURNS bit AS BEGIN RETURN IIF(@x > 0, 1, 0) END',
+      `CREATE TABLE shop.people (
+         id int IDENTITY PRIMARY KEY, phone shop.Phone,
+         note varchar(20) NULL, level int NOT NULL DEFAULT 1 CHECK (shop.positive(level) = 1),
+         [from] datetime2 GENERATED ALWAYS AS ROW START HIDDEN NOT NULL CONSTRAINT df_from DEFAULT SYSUTCDATETIME(),
+         till datetime2 GENERATED ALWAYS AS ROW END NOT NULL,
+         PERIOD FOR SYSTEM_TIME ([from], till))
+       WITH (SYSTEM_VERSIONING = ON (HISTORY_TABLE = shop.a_people_was, HISTORY_RETENTION_PERIOD = 6 MONTHS))`,
+      `INSERT INTO shop.people (phone) VALUES ('1'), ('2')`,
+      `UPDATE shop.people SET phone = '22', note = 'moved' WHERE id = 2`,
+      `CREATE TABLE shop.stamped (id int PRIMARY KEY DEFAULT (NEXT VALUE FOR shop.numbers), version rowversion, txt varchar(10))`,
+      `INSERT INTO shop.stamped (txt) VALUES ('a'), ('b')`,
+      'SELECT NEXT VALUE FOR shop.round',
+      // Views and functions that need each other, named against the alphabet.
+      'CREATE FUNCTION shop.label(@id int) RETURNS varchar(30) AS BEGIN RETURN (SELECT phone FROM shop.people WHERE id = @id) END',
+      'CREATE VIEW shop.b_labels AS SELECT id, shop.label(id) AS label FROM shop.people',
+      'CREATE FUNCTION shop.labelled() RETURNS TABLE AS RETURN SELECT label FROM shop.b_labels',
+      'CREATE VIEW shop.a_all AS SELECT label FROM shop.labelled()',
+      'CREATE PROCEDURE shop.take @ids shop.IdList READONLY AS SELECT id FROM @ids',
+    );
+  }, 60_000);
+
+  afterAll(async () => {
+    await run(
+      'master',
+      ...[SOURCE, RESTORE].flatMap((name) => [
+        `ALTER DATABASE ${name} SET SINGLE_USER WITH ROLLBACK IMMEDIATE`,
+        `DROP DATABASE ${name}`,
+      ]),
+    );
+  });
+
+  it('brings back a temporal table with its history, rowversion, types and order', async () => {
+    const script = await dump('shop', { database: SOURCE });
+    for (const pass of [1, 2]) {
+      await restore(script);
+      for (const query of [
+        READ,
+        HISTORY,
+        'SELECT id, txt FROM shop.stamped',
+        'SELECT * FROM shop.a_all',
+      ]) {
+        expect(await rows(RESTORE, query), `${query}, pass ${pass}`).toEqual(
+          await rows(SOURCE, query),
+        );
+      }
+      expect(await shape(RESTORE)).toEqual(await shape(SOURCE));
+    }
+    await run(
+      RESTORE,
+      `INSERT INTO shop.stamped (txt) VALUES ('new')`,
+      // Versioning goes on: the old row moves to the history.
+      `UPDATE shop.people SET phone = '11' WHERE id = 1`,
+      'DECLARE @ids shop.IdList; INSERT INTO @ids (id) VALUES (1); EXEC shop.take @ids',
+    );
+    expect(await rows(RESTORE, `SELECT id FROM shop.stamped WHERE txt = 'new'`)).toEqual(['[9]']);
+    expect(await rows(RESTORE, 'SELECT COUNT(*) FROM shop.a_people_was')).toEqual(['[2]']);
+    expect(await rows(RESTORE, 'SELECT NEXT VALUE FOR shop.unused')).toEqual(['[9]']);
+    // At its end the sequence starts over.
+    expect(await rows(RESTORE, 'SELECT NEXT VALUE FOR shop.round')).toEqual(['[1]']);
+    expect(
+      await rows(RESTORE, `SELECT history_retention_period FROM sys.tables WHERE name = 'people'`),
+    ).toEqual(['[6]']);
+  }, 60_000);
+
+  it('puts rows into a temporal table that is there', async () => {
+    await restore(await dump('shop', { database: SOURCE, content: 'structure' }));
+    await restore(await dump('shop', { database: SOURCE, content: 'data' }));
+    expect(await rows(RESTORE, READ)).toEqual(await rows(SOURCE, READ));
+    expect(await rows(RESTORE, HISTORY)).toEqual(await rows(SOURCE, HISTORY));
+    expect(await shape(RESTORE)).toEqual(await shape(SOURCE));
+  }, 60_000);
+
+  it('gives a temporal table chosen alone a history of its own', async () => {
+    const script = await dump('shop', { database: SOURCE, only: ['people'] });
+    expect(script).toContain('CREATE TYPE [shop].[Phone]');
+    expect(script).not.toContain('[Unused]');
+    expect(script).not.toContain('IdList');
+    await remake(RESTORE);
+    await run(
+      RESTORE,
+      'CREATE SCHEMA shop',
+      'CREATE FUNCTION shop.positive(@x int) RETURNS bit AS BEGIN RETURN 1 END',
+    );
+    await restore(script);
+    expect(await rows(RESTORE, READ)).toEqual(await rows(SOURCE, READ));
+    expect(await rows(RESTORE, `SELECT COUNT(*) FROM sys.tables WHERE temporal_type = 2`)).toEqual([
+      '[1]',
+    ]);
+  }, 60_000);
+
+  it('shows a temporal table as one that can be created', async () => {
+    const statements = await use(SOURCE, async (session) =>
+      session.metadata.getDefinition({ kind: 'table', schema: 'shop', name: 'people' }),
+    );
+    expect(statements[0]).toContain('GENERATED ALWAYS AS ROW START HIDDEN NOT NULL');
+    await remake(RESTORE);
+    await run(
+      RESTORE,
+      'CREATE SCHEMA shop',
+      'CREATE TYPE shop.Phone FROM varchar(20) NOT NULL',
+      'CREATE FUNCTION shop.positive(@x int) RETURNS bit AS BEGIN RETURN 1 END',
+      ...statements,
+    );
+    expect((await shape(RESTORE)).filter((row) => row.startsWith('["people"'))).toEqual(
+      (await shape(SOURCE)).filter((row) => row.startsWith('["people"')),
+    );
+  }, 60_000);
 });

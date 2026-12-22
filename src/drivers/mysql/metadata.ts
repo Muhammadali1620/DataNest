@@ -17,7 +17,8 @@ import type {
 import { tableStats } from '../common/stats';
 import type { MetadataReader, TableDump, TypeDump } from '../driver';
 import { groupForeignKeys, groupIndexes, groupKeys } from '../common/keys';
-import { readMysqlDefinition } from './definitions';
+import { readMysqlDefinition, withoutSequenceDatabase } from './definitions';
+import { quoteTable } from './quote';
 import { readMysqlStructure } from './structure';
 import { toMysqlDbError } from './errors';
 import { msg } from '../../core/user-message';
@@ -294,7 +295,35 @@ export class MysqlMetadata implements MetadataReader {
         after.push(...(await readMysqlDefinition(read, { ...table, kind: 'trigger', name })));
       }
     }
-    return { before: [], create, after, owns: [] };
+    return {
+      before: [],
+      create: create.map((sql) => withoutSequenceDatabase(sql, table.database)),
+      after,
+      owns: [],
+    };
+  }
+
+  /** MariaDB's sequences; MySQL has none, and AUTO_INCREMENT is part of its table. */
+  async sequencePositions(
+    _tables: readonly TableRef[],
+    sequences: readonly ObjectRef[],
+  ): Promise<string[]> {
+    const statements: string[] = [];
+    for (const sequence of sequences) {
+      const [row] = await this.query(
+        `SELECT CAST(next_not_cached_value AS CHAR), CAST(start_value AS CHAR), CAST(cycle_count AS CHAR)
+         FROM ${quoteTable(sequence)}`,
+      );
+      const next = asText(row?.[0]);
+      const cycle = asText(row?.[2]) ?? '0';
+      if (next !== undefined && (next !== asText(row?.[1]) || cycle !== '0')) {
+        // The last argument says the number is not given out yet, then the round it is on.
+        statements.push(
+          `DO SETVAL(${quoteTable({ name: sequence.name })}, ${next}, 0${cycle === '0' ? '' : `, ${cycle}`})`,
+        );
+      }
+    }
+    return statements;
   }
 
   /** MySQL keeps ENUM and SET inside the column type: there are no types of its own. */

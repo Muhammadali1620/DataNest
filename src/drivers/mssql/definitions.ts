@@ -12,6 +12,7 @@ import {
   objectName,
   optionalText,
   schemaOf,
+  TABLE_ID,
   text,
   TYPE_TEXT,
 } from './catalog';
@@ -25,7 +26,7 @@ export async function readMssqlDefinition(
 ): Promise<string[]> {
   switch (object.kind) {
     case 'table': {
-      const parts = await tableParts(read, object, reader);
+      const parts = await tableParts(read, object, reader, true);
       return [...parts.create, ...parts.keys, ...parts.triggers];
     }
     case 'view':
@@ -48,12 +49,33 @@ export interface TableParts {
   readonly keys: string[];
   readonly triggers: string[];
   readonly triggerNames: string[];
+  /** A system-versioned table's period and history; absent for any other table. */
+  readonly temporal?: Temporal;
 }
 
+/** What makes a table system-versioned. */
+export interface Temporal {
+  readonly history: { readonly schema: string; readonly name: string };
+  readonly start: PeriodColumn;
+  readonly end: PeriodColumn;
+  /** `6 MONTHS`, where the history is not kept for ever (SQL Server 2017). */
+  readonly retention?: string;
+}
+
+export interface PeriodColumn {
+  readonly name: string;
+  readonly hidden: boolean;
+}
+
+/**
+ * `versioned` writes a system-versioned table as one; otherwise its period columns are
+ * plain ones, which take the values they had, and `temporal` says what to add later.
+ */
 export async function tableParts(
   read: MssqlRowReader,
   table: TableRef,
   reader: Pick<MetadataReader, 'listForeignKeys'>,
+  versioned = false,
 ): Promise<TableParts> {
   const ref = { schema: schemaOf(table), name: table.name };
   const qualified = quoteTable(ref);
@@ -61,13 +83,23 @@ export async function tableParts(
   if (exists?.[0] === null || exists?.[0] === undefined) {
     throw new DbError('not-found', msg('{0}.{1} does not exist', ref.schema, ref.name));
   }
+  const temporal = await readTemporal(read, table);
+  const period = versioned ? temporal : undefined;
+  const name = objectName(table);
   const lines = [
-    ...(await columnLines(read, table)),
-    ...(await keyConstraintLines(read, table)),
-    ...(await checkLines(read, table)),
+    ...(await columnLines(read, name, TABLE_ID, period)),
+    ...(period === undefined
+      ? []
+      : [
+          `PERIOD FOR SYSTEM_TIME (${quoteIdentifier(period.start.name)}, ${quoteIdentifier(period.end.name)})`,
+        ]),
+    ...(await keyConstraintLines(read, name)),
+    ...(await checkLines(read, name)),
   ];
   const create = [
-    `CREATE TABLE ${qualified} (\n${lines.map((line) => `  ${line}`).join(',\n')}\n)`,
+    `CREATE TABLE ${qualified} (\n${lines.map((line) => `  ${line}`).join(',\n')}\n)${
+      period === undefined ? '' : ` WITH (${versioningOn(period)})`
+    }`,
     ...(await indexStatements(read, table, qualified)),
     ...(await descriptionStatements(read, ref)),
   ];
@@ -111,10 +143,74 @@ export async function tableParts(
     }
     triggers.push(withoutSemicolon(definition));
   }
-  return { create, keys, triggers, triggerNames: triggerRows.map((row) => text(row[0])) };
+  return {
+    create,
+    keys,
+    triggers,
+    triggerNames: triggerRows.map((row) => text(row[0])),
+    ...(temporal === undefined ? {} : { temporal }),
+  };
 }
 
-async function columnLines(read: MssqlRowReader, table: TableRef): Promise<string[]> {
+/** The period and the history of a system-versioned table. */
+export async function readTemporal(
+  read: MssqlRowReader,
+  table: TableRef,
+): Promise<Temporal | undefined> {
+  // Only a column's property is asked first: older servers have no such catalog columns.
+  const [kind] = await read(
+    `SELECT OBJECTPROPERTY(OBJECT_ID(@p1), 'TableTemporalType'),
+            CAST(SERVERPROPERTY('ProductMajorVersion') AS int)`,
+    [objectName(table)],
+  );
+  if (Number(kind?.[0]) !== 2) {
+    return undefined;
+  }
+  const retention =
+    Number(kind?.[1]) >= 14
+      ? `CASE WHEN t.history_retention_period > 0
+              THEN CAST(t.history_retention_period AS varchar(20)) + ' ' + t.history_retention_period_unit_desc END`
+      : 'NULL';
+  const [row] = await read(
+    `SELECT SCHEMA_NAME(h.schema_id), h.name, a.name, a.is_hidden, b.name, b.is_hidden, ${retention}
+     FROM sys.tables t
+     JOIN sys.tables h ON h.object_id = t.history_table_id
+     JOIN sys.periods p ON p.object_id = t.object_id
+     JOIN sys.columns a ON a.object_id = t.object_id AND a.column_id = p.start_column_id
+     JOIN sys.columns b ON b.object_id = t.object_id AND b.column_id = p.end_column_id
+     WHERE t.object_id = OBJECT_ID(@p1)`,
+    [objectName(table)],
+  );
+  if (row === undefined) {
+    return undefined;
+  }
+  const kept = optionalText(row[6]);
+  return {
+    history: { schema: text(row[0]), name: text(row[1]) },
+    start: { name: text(row[2]), hidden: flag(row[3]) },
+    end: { name: text(row[4]), hidden: flag(row[5]) },
+    ...(kept === undefined ? {} : { retention: kept }),
+  };
+}
+
+/** `SYSTEM_VERSIONING = ON (…)`; without the history's name the server makes one. */
+export function versioningOn(temporal: Temporal, named = true): string {
+  const settings = [
+    ...(named ? [`HISTORY_TABLE = ${quoteTable(temporal.history)}`] : []),
+    ...(temporal.retention === undefined
+      ? []
+      : [`HISTORY_RETENTION_PERIOD = ${temporal.retention}`]),
+  ];
+  return `SYSTEM_VERSIONING = ON${settings.length === 0 ? '' : ` (${settings.join(', ')})`}`;
+}
+
+/** The columns of a table, or of a table type (`object` says how to find it). */
+export async function columnLines(
+  read: MssqlRowReader,
+  name: string,
+  object: string,
+  period?: Temporal,
+): Promise<string[]> {
   const rows = await read(
     `SELECT c.name, ${TYPE_TEXT}, c.is_nullable, c.is_identity,
             CAST(ic.seed_value AS varchar(40)), CAST(ic.increment_value AS varchar(40)),
@@ -126,17 +222,18 @@ async function columnLines(read: MssqlRowReader, table: TableRef): Promise<strin
      LEFT JOIN sys.identity_columns ic ON ic.object_id = c.object_id AND ic.column_id = c.column_id
      LEFT JOIN sys.computed_columns cc ON cc.object_id = c.object_id AND cc.column_id = c.column_id
      LEFT JOIN sys.default_constraints dc ON dc.object_id = c.default_object_id
-     WHERE c.object_id = OBJECT_ID(@p1)
+     WHERE c.object_id = ${object}
      ORDER BY c.column_id`,
-    [objectName(table)],
+    [name],
   );
   return rows.map((row) => {
-    const name = quoteIdentifier(text(row[0]));
+    const column = text(row[0]);
+    const quoted = quoteIdentifier(column);
     const computed = optionalText(row[6]);
     if (computed !== undefined) {
-      return `${name} AS ${computed}${flag(row[7]) ? ' PERSISTED' : ''}`;
+      return `${quoted} AS ${computed}${flag(row[7]) ? ' PERSISTED' : ''}`;
     }
-    const pieces = [name, text(row[1])];
+    const pieces = [quoted, text(row[1])];
     const collation = optionalText(row[10]);
     // Only a collation other than the database's says something about the column.
     if (collation !== undefined && collation !== optionalText(row[11])) {
@@ -147,6 +244,13 @@ async function columnLines(read: MssqlRowReader, table: TableRef): Promise<strin
     }
     if (flag(row[12])) {
       pieces.push('ROWGUIDCOL');
+    }
+    const bound =
+      column === period?.start.name ? 'start' : column === period?.end.name ? 'end' : undefined;
+    if (period !== undefined && bound !== undefined) {
+      pieces.push(
+        `GENERATED ALWAYS AS ROW ${bound.toUpperCase()}${period[bound].hidden ? ' HIDDEN' : ''}`,
+      );
     }
     pieces.push(flag(row[2]) ? 'NULL' : 'NOT NULL');
     const defaultName = optionalText(row[8]);
@@ -161,38 +265,47 @@ async function columnLines(read: MssqlRowReader, table: TableRef): Promise<strin
 }
 
 /** PRIMARY KEY and UNIQUE constraints with the index kind behind them. */
-async function keyConstraintLines(read: MssqlRowReader, table: TableRef): Promise<string[]> {
+export async function keyConstraintLines(
+  read: MssqlRowReader,
+  name: string,
+  object = TABLE_ID,
+): Promise<string[]> {
   const rows = await read(
     `SELECT kc.name, kc.type, i.type_desc, c.name, ic.is_descending_key, kc.is_system_named
      FROM sys.key_constraints kc
      JOIN sys.indexes i ON i.object_id = kc.parent_object_id AND i.index_id = kc.unique_index_id
      JOIN sys.index_columns ic ON ic.object_id = i.object_id AND ic.index_id = i.index_id
      JOIN sys.columns c ON c.object_id = ic.object_id AND c.column_id = ic.column_id
-     WHERE kc.parent_object_id = OBJECT_ID(@p1) AND ic.is_included_column = 0
+     WHERE kc.parent_object_id = ${object} AND ic.is_included_column = 0
      ORDER BY CASE WHEN kc.type = 'PK' THEN 0 ELSE 1 END, kc.name, ic.key_ordinal`,
-    [objectName(table)],
+    [name],
   );
   const constraints = new Map<string, { kind: string; named: boolean; columns: string[] }>();
   for (const row of rows) {
-    const name = text(row[0]);
-    let entry = constraints.get(name);
+    const constraint = text(row[0]);
+    let entry = constraints.get(constraint);
     if (entry === undefined) {
       const kind = `${text(row[1]).trim() === 'PK' ? 'PRIMARY KEY' : 'UNIQUE'} ${text(row[2])}`;
       entry = { kind, named: !flag(row[5]), columns: [] };
-      constraints.set(name, entry);
+      constraints.set(constraint, entry);
     }
     entry.columns.push(`${quoteIdentifier(text(row[3]))}${flag(row[4]) ? ' DESC' : ''}`);
   }
   return [...constraints.entries()].map(
-    ([name, entry]) => `${named(name, entry.named)}${entry.kind} (${entry.columns.join(', ')})`,
+    ([constraint, entry]) =>
+      `${named(constraint, entry.named)}${entry.kind} (${entry.columns.join(', ')})`,
   );
 }
 
-async function checkLines(read: MssqlRowReader, table: TableRef): Promise<string[]> {
+export async function checkLines(
+  read: MssqlRowReader,
+  name: string,
+  object = TABLE_ID,
+): Promise<string[]> {
   const rows = await read(
     `SELECT name, definition, is_system_named FROM sys.check_constraints
-     WHERE parent_object_id = OBJECT_ID(@p1) ORDER BY name`,
-    [objectName(table)],
+     WHERE parent_object_id = ${object} ORDER BY name`,
+    [name],
   );
   return rows.map((row) => `${named(text(row[0]), !flag(row[2]))}CHECK ${text(row[1])}`);
 }

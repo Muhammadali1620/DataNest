@@ -33,6 +33,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), ver
 - The column filter finds long values by the whole of them. PostgreSQL arrays, infinite dates and SQL Server's `time(7)` can be edited. Redis JSON values keep big numbers as they are.
 - SQLite: a change that rebuilds the table keeps collations, descending indexes, the order of the primary key, deferred foreign keys, defaults that are expressions and the `AUTOINCREMENT` counter, and switches foreign keys back on. The inner tables of a full-text table are not listed.
 - PostgreSQL and SQL Server: changing the type of a text column keeps its collation. PostgreSQL: keys and indexes on names that need quotes (`"Id"`) are recognised, and array types with a length are written correctly.
+- Servers: replacing a file (upload, download, copy, saving from the editor) keeps the old one until the new content is whole, so a lost link or a cancel no longer leaves a cut or missing file. The owner, the rights and links stay.
+- Two windows open at once no longer overwrite each other's connections, folders, servers and query history.
+- Redis: restoring keys with "overwrite" deletes the old key only once its replacement is ready.
+- Export of all tables asks before it replaces files, stops when cancelled, and no longer waits for a click after every table.
+- JSON import finds keys that first appear far into the file; one that comes even later is reported instead of being left out.
+- Data comparison tells big numbers inside JSON apart.
+- An editor closed, or Disconnect chosen, while a connection is being opened no longer leaves the connection open.
 
 ### Security
 

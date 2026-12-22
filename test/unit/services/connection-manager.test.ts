@@ -219,6 +219,33 @@ describe('ConnectionManager', () => {
       expect(manager.getState(mysql.id)).toEqual({ status: 'disconnected' });
     });
 
+    it('closes a session released while it was being opened (V17.4)', async () => {
+      const driver = drivers.driver('mysql');
+      for (const drop of [() => manager.release('editor:a'), () => manager.disconnect(mysql.id)]) {
+        const pending = manager.acquire('editor:a', { connectionId: mysql.id });
+        const outcome = expect(pending).rejects.toMatchObject({ code: 'cancelled' });
+        await drop();
+        await outcome;
+        expect(driver.lastSession?.isClosed).toBe(true);
+        expect(manager.sessionOf('editor:a')).toBeUndefined();
+        expect(manager.getState(mysql.id)).toEqual({ status: 'disconnected' });
+      }
+      // The owner can connect again right away.
+      const session = await manager.acquire('editor:a', { connectionId: mysql.id });
+      expect(manager.sessionOf('editor:a')).toBe(session);
+    });
+
+    it('never hands out the session being opened on another database', async () => {
+      const driver = drivers.driver('mysql');
+      const [first, second] = await Promise.all([
+        manager.acquire('editor:a', { connectionId: mysql.id, database: 'one' }),
+        manager.acquire('editor:a', { connectionId: mysql.id, database: 'two' }),
+      ]);
+      expect(second).not.toBe(first);
+      expect(driver.opened.map((config) => config.database)).toEqual(['one', 'two']);
+      expect(manager.sessionOf('editor:a')).toBe(second);
+    });
+
     it('disconnecting an idle connection is a no-op', async () => {
       await expect(manager.disconnect(mysql.id)).resolves.toBeUndefined();
       expect(manager.getState(mysql.id)).toEqual({ status: 'disconnected' });

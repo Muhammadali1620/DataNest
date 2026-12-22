@@ -312,6 +312,22 @@ class Session implements SftpSession {
     });
   }
 
+  async replace(from: string, to: string): Promise<void> {
+    this.alive(from);
+    try {
+      await call<undefined>(from, (done) => {
+        // Throws at once when the server does not offer posix-rename@openssh.com.
+        this.sftp.ext_openssh_rename(from, to, done);
+      });
+      return;
+    } catch {
+      // The plain rename of SFTP refuses a name that is taken.
+      this.alive(from);
+    }
+    await this.unlink(to);
+    await this.rename(from, to);
+  }
+
   async chmod(path: string, mode: number): Promise<void> {
     this.alive(path);
     await call<undefined>(path, (done) => {

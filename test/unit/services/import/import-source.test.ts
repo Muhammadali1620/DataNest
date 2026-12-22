@@ -49,6 +49,14 @@ describe('columnNames', () => {
 });
 
 describe('sampleSource', () => {
+  it('finds the keys of JSON records far past the rows it shows (V17.4)', async () => {
+    const lines = Array.from({ length: 500 }, (_, index) => `{"id": ${index}}`);
+    lines.push('{"id": 500, "note": "late"}');
+    const sample = await sampleSource(chunks(lines.join('\n')), { ...CSV, format: 'json' }, 20);
+    expect(sample.columns).toEqual(['id', 'note']);
+    expect(sample.records).toHaveLength(20);
+  });
+
   it('takes column names from a CSV header and leaves it out of the rows', async () => {
     const sample = await sampleSource(chunks('id,name\n1,Anna\n2,Bob\n3,Cid\n'), CSV, 2);
     expect(sample.columns).toEqual(['id', 'name']);
@@ -96,6 +104,15 @@ describe('sourceRecords', () => {
   it('keeps the first CSV record when there is no header', async () => {
     const records = await all(sourceRecords(chunks('1\n2\n'), { ...CSV, header: false }, []));
     expect(records).toHaveLength(2);
+  });
+
+  it('names a key that no column was offered for, instead of losing it (V17.4)', async () => {
+    const records = await all(
+      sourceRecords(chunks('{"a": 1}\n{"a": 2, "late": 3}'), { ...CSV, format: 'json' }, ['a']),
+    );
+    expect(records[0]).toEqual({ line: 1, values: [{ number: '1' }] });
+    expect(records[1]).toMatchObject({ line: 2 });
+    expect((records[1] as { error: string }).error).toContain('"late"');
   });
 
   it('puts JSON values in the order of the given columns', async () => {

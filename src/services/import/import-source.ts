@@ -2,6 +2,7 @@
 // read in parts so the file can be of any size. The same reader serves the preview
 // (the first records) and the import itself (all of them).
 
+import { msg } from '../../core/user-message';
 import type { ScriptChunk } from '../script-runner';
 import { type CsvDelimiter, CsvParser, type CsvRecord } from './csv-parser';
 import type { SourceValue } from './import-values';
@@ -26,6 +27,9 @@ export interface SourceSample {
   readonly columns: string[];
   readonly records: SourceRecord[];
 }
+
+/** JSON records looked through for keys before an import. */
+export const KEY_SCAN_RECORDS = 50_000;
 
 /** The format a file name suggests. */
 export function formatOf(fileName: string): ImportFormat {
@@ -70,23 +74,26 @@ export async function sampleSource(
       records: data.slice(0, limit).map((record) => ({ line: record.line, values: record.fields })),
     };
   }
+  // Any record may bring a key the ones before it did not have, so the keys are gathered
+  // from many more records than are shown (V17.4).
   const raw: JsonRecord[] = [];
+  const found = new Set<string>();
+  let scanned = 0;
   for await (const record of jsonRecords(chunks)) {
-    raw.push(record);
-    if (raw.length >= limit) {
+    if (raw.length < limit) {
+      raw.push(record);
+    }
+    if (record.ok) {
+      for (const key of record.fields.keys()) {
+        found.add(key);
+      }
+    }
+    scanned += 1;
+    if (scanned >= Math.max(limit, KEY_SCAN_RECORDS)) {
       break;
     }
   }
-  const keys: string[] = [];
-  for (const record of raw) {
-    if (record.ok) {
-      for (const key of record.fields.keys()) {
-        if (!keys.includes(key)) {
-          keys.push(key);
-        }
-      }
-    }
-  }
+  const keys = [...found];
   return { columns: keys, records: raw.map((record) => jsonRow(record, keys)) };
 }
 
@@ -110,8 +117,20 @@ export async function* sourceRecords(
     }
     return;
   }
+  const known = new Set(columns);
   for await (const record of jsonRecords(counted)) {
-    yield jsonRow(record, columns);
+    const late = record.ok ? [...record.fields.keys()].find((key) => !known.has(key)) : undefined;
+    // Past the scan a new key has no column to go to; leaving it out silently loses data.
+    yield late === undefined
+      ? jsonRow(record, columns)
+      : {
+          line: record.line,
+          error: msg(
+            'The key "{0}" first appears after record {1}, so it was not offered as a column',
+            late,
+            KEY_SCAN_RECORDS,
+          ),
+        };
   }
 }
 

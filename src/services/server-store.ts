@@ -110,11 +110,32 @@ export class ServerStore {
     return toDisposable(() => this.listeners.delete(listener));
   }
 
+  /**
+   * Reads the saved list again: another window may have changed it (V17.4). The list is
+   * written whole, so every change starts from what is saved now.
+   */
+  reload(): boolean {
+    let loaded: SshServerConfig[];
+    try {
+      loaded = this.parse();
+    } catch (error) {
+      this.logger.warn('The saved servers could not be read again', error);
+      return false;
+    }
+    if (JSON.stringify(loaded) === JSON.stringify(this.items)) {
+      return false;
+    }
+    this.items = loaded;
+    this.notify();
+    return true;
+  }
+
   async add(
     input: SshServerInput,
     ssh: SshSecretValues = {},
     proxyPassword?: string,
   ): Promise<SshServerConfig> {
+    this.reload();
     const config: SshServerConfig = { ...normalizeInput(input), id: crypto.randomUUID() };
     await this.save([...this.items, config]);
     for (const hop of serverHops(config)) {
@@ -138,6 +159,7 @@ export class ServerStore {
     ssh: SshSecretChanges = {},
     proxyPassword: PasswordChange = { kind: 'keep' },
   ): Promise<SshServerConfig> {
+    this.reload();
     const index = this.items.findIndex((item) => item.id === id);
     const before = this.items[index];
     if (before === undefined) {
@@ -169,6 +191,7 @@ export class ServerStore {
 
   /** Removes the server and its secrets. Removing a missing id is a no-op. */
   async remove(id: string): Promise<void> {
+    this.reload();
     const removed = this.get(id);
     if (removed === undefined) {
       return;
@@ -183,6 +206,7 @@ export class ServerStore {
 
   /** Puts the server in or out of read-only mode without touching anything else. */
   async setReadOnly(id: string, readOnly: boolean): Promise<void> {
+    this.reload();
     const index = this.items.findIndex((item) => item.id === id);
     const before = this.items[index];
     if (before === undefined) {
@@ -232,17 +256,18 @@ export class ServerStore {
   }
 
   private load(): SshServerConfig[] {
-    const raw = this.state.get(SERVERS_STATE_KEY);
-    if (raw === undefined) {
-      return [];
-    }
     try {
-      return stateSchema.parse(raw).items;
+      return this.parse();
     } catch (error) {
       // Broken state must not brick the extension: start empty, keep the log loud.
       this.logger.error('Saved servers are corrupted and were ignored', error);
       return [];
     }
+  }
+
+  private parse(): SshServerConfig[] {
+    const raw = this.state.get(SERVERS_STATE_KEY);
+    return raw === undefined ? [] : stateSchema.parse(raw).items;
   }
 
   private async save(items: SshServerConfig[]): Promise<void> {

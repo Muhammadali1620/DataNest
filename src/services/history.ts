@@ -133,10 +133,40 @@ export class QueryHistory implements HistoryRecorder {
   private nextId = 1;
   private readonly listeners = new Set<() => void>();
   private readonly logger: Logger;
+  /** The saved value as last read or written, to tell when another window saved its own. */
+  private seen: unknown;
 
   constructor(private readonly deps: QueryHistoryDeps) {
     this.logger = deps.logger.child('history');
     this.items = this.load();
+    this.seen = deps.state.get(HISTORY_STATE_KEY);
+  }
+
+  /**
+   * Takes in what another window has recorded (V17.4): the history is written whole, so a
+   * change must start from what is saved now. True, and listeners told, when it differed.
+   */
+  reload(): boolean {
+    if (!this.catchUp()) {
+      return false;
+    }
+    this.tellListeners();
+    return true;
+  }
+
+  private catchUp(): boolean {
+    const raw = this.deps.state.get(HISTORY_STATE_KEY);
+    if (raw === this.seen || raw === undefined) {
+      return false;
+    }
+    this.seen = raw;
+    try {
+      this.items = [...stateSchema.parse(raw).items];
+      return true;
+    } catch (error) {
+      this.logger.warn('The saved query history could not be read again', error);
+      return false;
+    }
   }
 
   /** Newest first. */
@@ -195,6 +225,7 @@ export class QueryHistory implements HistoryRecorder {
     if (limit <= 0 || original === '' || original.length > MAX_HISTORY_SQL_LENGTH) {
       return;
     }
+    this.catchUp();
     const sql = redactSecrets(original);
     const redacted = sql !== original;
     const now = (this.deps.now ?? Date.now)();
@@ -228,6 +259,7 @@ export class QueryHistory implements HistoryRecorder {
   }
 
   remove(id: string): boolean {
+    this.catchUp();
     const before = this.items.length;
     this.items = this.items.filter((entry) => entry.id !== id);
     if (this.items.length === before) {
@@ -239,6 +271,7 @@ export class QueryHistory implements HistoryRecorder {
 
   /** Forgets everything, or only one connection's entries. Returns how many went. */
   clear(connectionId?: string): number {
+    this.catchUp();
     const before = this.items.length;
     this.items =
       connectionId === undefined
@@ -253,6 +286,7 @@ export class QueryHistory implements HistoryRecorder {
 
   /** Applies a smaller limit right away, e.g. after the setting changed. */
   enforceLimit(): void {
+    this.catchUp();
     const limit = Math.trunc(this.deps.limit());
     const before = this.items.length;
     if (limit <= 0) {
@@ -295,11 +329,18 @@ export class QueryHistory implements HistoryRecorder {
   }
 
   private persist(): void {
-    void Promise.resolve(
-      this.deps.state.update(HISTORY_STATE_KEY, { version: 1, items: this.items }),
-    ).catch((error: unknown) => {
+    const saved = this.deps.state.update(HISTORY_STATE_KEY, {
+      version: 1,
+      items: [...this.items],
+    });
+    this.seen = this.deps.state.get(HISTORY_STATE_KEY);
+    void Promise.resolve(saved).catch((error: unknown) => {
       this.logger.warn('Could not save the query history', error);
     });
+    this.tellListeners();
+  }
+
+  private tellListeners(): void {
     for (const listener of [...this.listeners]) {
       try {
         listener();

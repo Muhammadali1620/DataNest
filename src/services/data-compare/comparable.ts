@@ -96,14 +96,40 @@ export function canonicalDateTime(text: string): string {
   return value;
 }
 
-/** JSON with object keys sorted and no spaces; text that does not parse stays as it is. */
+/** Every string and number of a JSON text; a number inside a string goes with the string. */
+const JSON_ATOMS = /"(?:[^"\\]|\\.)*"|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?/gu;
+
+/** Stands in front of a number that travels as a string; no JSON text holds it bare. */
+const NUMBER_MARK = '\u0001';
+
+/** Numbers written out in digits up to this exponent; `1e999999999` would fill the memory. */
+const MAX_JSON_EXPONENT = 1000;
+
+/**
+ * JSON with object keys sorted and no spaces; text that does not parse stays as it is.
+ * Numbers never pass through a double, which would make 12345678901234567890 and ...891 equal.
+ */
 export function canonicalJson(text: string): string {
   try {
-    return JSON.stringify(sortKeys(JSON.parse(text)));
+    JSON.parse(text);
+    const marked = text.replace(JSON_ATOMS, (atom) =>
+      atom.startsWith('"') ? atom : JSON.stringify(`${NUMBER_MARK}${jsonNumber(atom)}`),
+    );
+    return JSON.stringify(sortKeys(JSON.parse(marked))).replace(
+      /"\\u0001([^"]*)"/gu,
+      (_whole, digits: string) => digits,
+    );
   } catch {
     // Not JSON after all (a database's own spelling): compared as text.
     return text;
   }
+}
+
+function jsonNumber(text: string): string {
+  const exponent = /[eE]([+-]?\d+)$/u.exec(text)?.[1];
+  return exponent !== undefined && Math.abs(Number(exponent)) > MAX_JSON_EXPONENT
+    ? text.toLowerCase()
+    : canonicalNumber(text).slice(1);
 }
 
 function sortKeys(value: unknown): unknown {

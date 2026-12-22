@@ -501,6 +501,23 @@ describe('restoreKeys', () => {
       );
     });
 
+    it('survives "overwrite" when its record cannot be restored (V17.4)', async () => {
+      const source = new MemoryRedis();
+      source.put('a', { type: 'module', value: text('payload') });
+      const content = (await dump(source)).sink.text;
+      const foreign = content.replace(/"dump":"[^"]*"/u, '"dump":"AAAA"');
+      expect(foreign).not.toBe(content);
+      for (const bad of [foreign, content.replace(/"dump":"[^"]*"/u, '"value":"x"')]) {
+        const target = existing();
+        const report = await restore(target, bad, { kind: 'overwrite' });
+        expect(report).toMatchObject({ restored: 0, failed: 1 });
+        expect((target.entryOf('a') as { value: Uint8Array }).value).toEqual(text('mine'));
+      }
+      const target = existing();
+      expect(await restore(target, content, { kind: 'overwrite' })).toMatchObject({ restored: 1 });
+      expect(target.entryOf('a')).toMatchObject({ type: 'module' });
+    });
+
     it('is not touched by "prefix", which restores everything beside it', async () => {
       const target = existing();
       const report = await restore(target, await file(), { kind: 'prefix', prefix: 'old:' });

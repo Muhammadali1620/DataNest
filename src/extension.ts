@@ -136,9 +136,10 @@ export async function activate(context: vscode.ExtensionContext): Promise<DataNe
         applySync();
       }
     }),
-    // A synced list arrives without an event: look again when the window comes back.
+    // A list synced or saved by another window arrives without an event: look again when
+    // this window comes back.
     vscode.window.onDidChangeWindowState((state) => {
-      if (state.focused && readSyncConnections()) {
+      if (state.focused) {
         store.reload();
       }
     }),
@@ -527,6 +528,14 @@ export async function activate(context: vscode.ExtensionContext): Promise<DataNe
     secrets: context.secrets,
     logger,
   });
+  context.subscriptions.push(
+    vscode.window.onDidChangeWindowState((state) => {
+      if (state.focused) {
+        serverStore.reload();
+        history.reload();
+      }
+    }),
+  );
   const sftpHub = new SftpHub({
     store: serverStore,
     opener: tunnels,

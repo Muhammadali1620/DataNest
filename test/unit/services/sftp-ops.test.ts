@@ -218,6 +218,23 @@ describe('downloadTree', () => {
     expect(readdirSync(local('c')).filter((name) => name === 'one')).toEqual([]);
   });
 
+  it('leaves the file it was to replace when cancelled (V17.4)', async () => {
+    fs.file('/one', 'x'.repeat(50_000));
+    writeFileSync(local('one'), 'old');
+    const controller = new AbortController();
+    const run = downloadTree(session, '/one', local('one'), {
+      signal: controller.signal,
+      onProgress: () => {
+        controller.abort();
+      },
+    });
+    await expect(run).rejects.toMatchObject({ code: 'cancelled' });
+    expect(readFileSync(local('one'), 'utf8')).toBe('old');
+    expect(readdirSync(fixture.dir).filter((name) => name.includes('datanest-part'))).toEqual([]);
+    await downloadTree(session, '/one', local('one'));
+    expect(readFileSync(local('one'), 'utf8')).toHaveLength(50_000);
+  });
+
   it('stops before the first file when already cancelled', async () => {
     fs.file('/c/one', '1');
     const controller = new AbortController();
@@ -291,6 +308,41 @@ describe('uploadTree', () => {
     await expect(uploadTree(session, local('f'), '/blocked')).rejects.toMatchObject({
       code: 'unsupported',
     });
+  });
+
+  it('leaves the file it was to replace when the transfer fails (V17.4)', async () => {
+    writeFileSync(local('x.bin'), Buffer.alloc(100_000, 1));
+    fs.folder('/dest').file('/dest/x.bin', 'old', 0o640);
+    const controller = new AbortController();
+    const run = uploadTree(session, local('x.bin'), '/dest/x.bin', {
+      signal: controller.signal,
+      onProgress: () => {
+        controller.abort();
+      },
+    });
+    await expect(run).rejects.toMatchObject({ code: 'cancelled' });
+    expect(fs.text('/dest/x.bin')).toBe('old');
+    expect(fs.names('/dest')).toEqual(['x.bin']);
+    // Whole, it takes the place of the old one and keeps its rights.
+    await uploadTree(session, local('x.bin'), '/dest/x.bin');
+    expect(fs.bytes('/dest/x.bin')).toHaveLength(100_000);
+    expect(fs.modeOf('/dest/x.bin')).toBe(0o640);
+    expect(fs.names('/dest')).toEqual(['x.bin']);
+  });
+
+  it('replaces what a link leads to, and keeps the link', async () => {
+    writeFileSync(local('conf'), 'new');
+    fs.file('/real/conf', 'old').link('/conf', '/real/conf');
+    await uploadTree(session, local('conf'), '/conf');
+    expect(fs.text('/real/conf')).toBe('new');
+    expect((await session.list('/')).find((item) => item.name === 'conf')?.link).toBe(true);
+  });
+
+  it('writes in place where no new file can be made beside the old one', async () => {
+    writeFileSync(local('conf'), 'new');
+    fs.file('/etc/conf', 'old').deny('/etc/conf.datanest-part');
+    await uploadTree(session, local('conf'), '/etc/conf');
+    expect(fs.text('/etc/conf')).toBe('new');
   });
 
   it('removes the half-written file when the transfer fails', async () => {

@@ -309,7 +309,7 @@ export class MemoryRedis implements RedisSession {
         return '1';
       }
       case 'RESTORE': {
-        if (this.slot(key) !== undefined) {
+        if (this.slot(key) !== undefined && text(w[4]).toUpperCase() !== 'REPLACE') {
           return { error: 'BUSYKEY Target key name already exists.' };
         }
         const payload = text(w[3]);

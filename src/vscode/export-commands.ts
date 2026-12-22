@@ -2,6 +2,7 @@
 // memory; a table view, a table from the tree, and a query cut by the row limit are
 // read again in full and streamed to the file.
 
+import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import * as vscode from 'vscode';
 import { errorMessage, isDbError } from '../core/errors';
@@ -42,6 +43,12 @@ export interface ExportCommandDeps {
 
 /** The progress notification is updated at most this often. */
 const PROGRESS_INTERVAL_MS = 250;
+
+/** Names one per line, the first ten of them. */
+function listed(names: readonly string[]): string {
+  const shown = names.slice(0, 10);
+  return [...shown, ...(names.length > shown.length ? ['…'] : [])].join('\n');
+}
 
 /** What a streamed export reads and how the file names its rows. */
 interface StreamSource {
@@ -94,7 +101,12 @@ export function exportCommandHandlers(deps: ExportCommandDeps): {
     };
   };
 
-  const stream = async (source: StreamSource, format: ExportFormat, file: vscode.Uri) => {
+  /** Writes one file; undefined when the user cancelled or the format cannot hold the rows. */
+  const write = async (
+    source: StreamSource,
+    format: ExportFormat,
+    file: vscode.Uri,
+  ): Promise<{ rows: number; bytes: number; durationMs: number } | undefined> => {
     const sink = await FileSink.create(file.fsPath);
     try {
       const report = await vscode.window.withProgress(
@@ -134,30 +146,38 @@ export function exportCommandHandlers(deps: ExportCommandDeps): {
       );
       await sink.close();
       deps.logger.info(`Exported ${report.rows} rows to ${file.fsPath}`);
-      const reveal = vscode.l10n.t('Show in Folder');
-      const choice = await vscode.window.showInformationMessage(
-        vscode.l10n.t(
-          'Exported {0} rows ({1}) in {2}',
-          report.rows,
-          formatSize(sink.bytes),
-          formatDuration(report.durationMs),
-        ),
-        reveal,
-      );
-      if (choice === reveal) {
-        await vscode.commands.executeCommand('revealFileInOS', file);
-      }
+      return { rows: report.rows, bytes: sink.bytes, durationMs: report.durationMs };
     } catch (error) {
       await sink.discard();
       if (isDbError(error) && error.code === 'cancelled') {
         void vscode.window.showInformationMessage(vscode.l10n.t('The export was cancelled'));
-        return;
+        return undefined;
       }
       if (error instanceof XlsxLimitError) {
         void vscode.window.showWarningMessage(exportErrorMessage('too-large'));
-        return;
+        return undefined;
       }
       throw error;
+    }
+  };
+
+  const stream = async (source: StreamSource, format: ExportFormat, file: vscode.Uri) => {
+    const report = await write(source, format, file);
+    if (report === undefined) {
+      return;
+    }
+    const reveal = vscode.l10n.t('Show in Folder');
+    const choice = await vscode.window.showInformationMessage(
+      vscode.l10n.t(
+        'Exported {0} rows ({1}) in {2}',
+        report.rows,
+        formatSize(report.bytes),
+        formatDuration(report.durationMs),
+      ),
+      reveal,
+    );
+    if (choice === reveal) {
+      await vscode.commands.executeCommand('revealFileInOS', file);
     }
   };
 
@@ -206,12 +226,27 @@ export function exportCommandHandlers(deps: ExportCommandDeps): {
       void vscode.window.showInformationMessage(vscode.l10n.t('There is nothing to export'));
       return;
     }
+    const taken = plan.filter((entry) => existsSync(join(folder.fsPath, entry.fileName)));
+    if (taken.length > 0) {
+      const replace = vscode.l10n.t('Replace');
+      const choice = await vscode.window.showWarningMessage(
+        vscode.l10n.t('{0} files in this folder will be replaced', taken.length),
+        { modal: true, detail: listed(taken.map((entry) => entry.fileName)) },
+        replace,
+      );
+      if (choice !== replace) {
+        return;
+      }
+    }
     let written = 0;
     for (const entry of plan) {
       const file = vscode.Uri.file(join(folder.fsPath, entry.fileName));
-      const source = await wholeTableSource(target, entry.table, format);
       try {
-        await stream(source, format, file);
+        const source = await wholeTableSource(target, entry.table, format);
+        if ((await write(source, format, file)) === undefined) {
+          // Cancelled: the tables that are left are not wanted either.
+          return;
+        }
         written += 1;
       } catch (error) {
         deps.logger.warn(`Could not export ${entry.table.name}`, error);

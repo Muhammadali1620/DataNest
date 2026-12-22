@@ -518,35 +518,36 @@ export async function restoreKeys(request: RestoreRequest): Promise<RestoreRepor
           ? new Uint8Array([...ENCODER.encode(policy.prefix), ...fileKey])
           : fileKey;
       const exists = replyNumber(await session.call(['EXISTS', key])) === 1;
-      if (exists) {
-        if (policy.kind === 'overwrite') {
-          await session.call(['DEL', key]);
-        } else {
-          skipped += 1;
-          return;
-        }
+      const replaces = exists && policy.kind === 'overwrite';
+      if (exists && !replaces) {
+        skipped += 1;
+        return;
       }
-      let ok: boolean;
+      // The commands are made before anything is deleted: a record that cannot be read, or
+      // a dump of another version, must leave the key it was to replace alone (V17.4).
+      let commands: RedisCommand[];
       const ttl =
         typeof record.ttl === 'number' && Number.isFinite(record.ttl) && record.ttl > 0
           ? Math.ceil(record.ttl)
           : undefined;
       if (typeof record.dump === 'string') {
-        ok = await runAll(lineNo, [
-          ['RESTORE', key, String(ttl ?? 0), new Uint8Array(Buffer.from(record.dump, 'base64'))],
-        ]);
+        const dump = new Uint8Array(Buffer.from(record.dump, 'base64'));
+        commands = [['RESTORE', key, String(ttl ?? 0), dump, ...(replaces ? ['REPLACE'] : [])]];
       } else if (type === 'string') {
         const value = bytesField(record.value, msg('The value'));
-        ok = await runAll(lineNo, [
+        commands = [
           ttl === undefined ? ['SET', key, value] : ['SET', key, value, 'PX', String(ttl)],
-        ]);
+        ];
       } else {
-        ok = await runAll(lineNo, [
+        commands = [
           ...writeCommands(key, type, record.value),
           ...(ttl === undefined ? [] : ([['PEXPIRE', key, String(ttl)]] as RedisCommand[])),
-        ]);
+        ];
+        if (replaces) {
+          commands.unshift(['DEL', key]);
+        }
       }
-      if (ok) {
+      if (await runAll(lineNo, commands)) {
         current.target = key;
         restored += 1;
         request.onProgress?.(restored);

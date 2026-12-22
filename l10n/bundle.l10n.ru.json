@@ -2046,5 +2046,9 @@
   "A tag is one word, without commas or spaces": "Метка — одно слово, без запятых и пробелов",
   "The default queue type is classic, quorum or stream": "Тип очереди по умолчанию — classic, quorum или stream",
   "The folder {0} is not empty": "Папка {0} не пуста",
-  "This editor has switched to another database or schema since the rows were read (USE, SET search_path), where the table name means another table. Nothing was saved. Switch back or run the query again.": "Этот редактор после чтения строк переключился на другую базу или схему (USE, SET search_path), и имя таблицы там означает другую таблицу. Ничего не сохранено. Вернитесь обратно или выполните запрос ещё раз."
+  "This editor has switched to another database or schema since the rows were read (USE, SET search_path), where the table name means another table. Nothing was saved. Switch back or run the query again.": "Этот редактор после чтения строк переключился на другую базу или схему (USE, SET search_path), и имя таблицы там означает другую таблицу. Ничего не сохранено. Вернитесь обратно или выполните запрос ещё раз.",
+  "{0} files in this folder will be replaced": "Файлов в этой папке будет заменено: {0}",
+  "The connection was closed while it was being opened": "Подключение закрыли, пока оно открывалось",
+  "{0} could not be put in place; its new content is in {1}": "Не удалось поставить файл {0} на место; его новое содержимое лежит в {1}",
+  "The key \"{0}\" first appears after record {1}, so it was not offered as a column": "Ключ «{0}» впервые встречается после записи {1}, поэтому его не было среди колонок"
 }

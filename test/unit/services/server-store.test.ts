@@ -36,6 +36,26 @@ describe('ServerStore', () => {
     expect(reloaded.get(first.id)).toEqual(first);
   });
 
+  it('keeps what another window saved (V17.4)', async () => {
+    const other = new ServerStore({ state, secrets, logger });
+    const mine = await store.add(input);
+    await other.add({ ...input, name: 'Theirs' });
+    let told = 0;
+    store.onDidChange(() => {
+      told += 1;
+    });
+    expect(store.reload()).toBe(true);
+    expect(store.reload()).toBe(false);
+    expect(told).toBe(1);
+    await other.setReadOnly(mine.id, true);
+    await store.add({ ...input, name: 'Third' });
+    expect(store.list().map((item) => item.name)).toEqual(['Web 1', 'Theirs', 'Third']);
+    expect(store.get(mine.id)?.readOnly).toBe(true);
+    await state.update(SERVERS_STATE_KEY, { version: 99 });
+    expect(store.reload()).toBe(false);
+    expect(store.list()).toHaveLength(3);
+  });
+
   it('trims and drops what means nothing', async () => {
     const config = await store.add({
       name: '  Web  ',

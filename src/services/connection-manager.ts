@@ -158,6 +158,13 @@ export interface TransactionChange {
   readonly ended?: 'closed' | 'lost';
 }
 
+/** A session on its way: who asked for what, and whether it is still wanted. */
+interface Opening {
+  readonly target: SessionTarget;
+  dropped: boolean;
+  session: Promise<Holder> | undefined;
+}
+
 /**
  * Sessions are per owner: each SQL editor gets its own, so a slow query in one tab
  * never blocks another. The tree shares one session per connection (owner `tree:<id>`).
@@ -172,7 +179,7 @@ export class ConnectionManager implements Disposable {
   private readonly remoteMaxBytes: () => number;
   private readonly execs: ExecOpener | undefined;
   private readonly holders = new Map<string, Holder>();
-  private readonly opening = new Map<string, Promise<Holder>>();
+  private readonly opening = new Map<string, Opening>();
   private readonly states = new Map<string, ConnectionState>();
   private readonly listeners = new Set<(connectionId: string) => void>();
   private readonly transactionListeners = new Set<(change: TransactionChange) => void>();
@@ -405,16 +412,32 @@ export class ConnectionManager implements Disposable {
     }
     let pending = this.opening.get(owner);
     if (!pending) {
-      pending = this.open(owner, target);
-      this.opening.set(owner, pending);
-      pending.catch(() => undefined);
+      const started: Opening = { target, dropped: false, session: undefined };
+      started.session = this.open(owner, target, () => started.dropped);
+      started.session.catch(() => undefined);
+      this.opening.set(owner, started);
+      pending = started;
     }
+    let holder: Holder | undefined;
     try {
-      return await pending;
+      holder = await pending.session;
     } finally {
       if (this.opening.get(owner) === pending) {
         this.opening.delete(owner);
       }
+    }
+    // Someone else may have been opening the owner's session on another database.
+    return holder !== undefined && sameTarget(holder.target, target)
+      ? holder
+      : await this.acquireHolder(owner, target, family);
+  }
+
+  /** Gives up a session that is still being opened; it is closed as soon as it is there. */
+  private dropOpening(owner: string): void {
+    const pending = this.opening.get(owner);
+    if (pending !== undefined) {
+      pending.dropped = true;
+      this.opening.delete(owner);
     }
   }
 
@@ -466,6 +489,11 @@ export class ConnectionManager implements Disposable {
 
   /** Closes every session of a connection. Disconnecting an idle connection is a no-op. */
   async disconnect(connectionId: string): Promise<void> {
+    for (const [owner, pending] of [...this.opening]) {
+      if (pending.target.connectionId === connectionId) {
+        this.dropOpening(owner);
+      }
+    }
     const owners = [...this.holders.entries()]
       .filter(([, held]) => held.target.connectionId === connectionId)
       .map(([owner]) => owner);
@@ -477,6 +505,7 @@ export class ConnectionManager implements Disposable {
 
   /** Closes the session of one owner, e.g. when its editor is closed. */
   async release(owner: string): Promise<void> {
+    this.dropOpening(owner);
     const held = this.holders.get(owner);
     if (!held) {
       return;
@@ -743,7 +772,11 @@ export class ConnectionManager implements Disposable {
     }
   }
 
-  private async open(owner: string, target: SessionTarget): Promise<Holder> {
+  private async open(
+    owner: string,
+    target: SessionTarget,
+    dropped: () => boolean,
+  ): Promise<Holder> {
     const { connectionId } = target;
     const config = this.configOf(connectionId);
     this.setState(connectionId, { status: 'connecting' });
@@ -764,11 +797,26 @@ export class ConnectionManager implements Disposable {
                     : config.driver === 'zookeeper'
                       ? await this.openZookeeper(owner, target, config)
                       : await this.openSql(owner, target, config, config.driver);
+      if (this.disposed || dropped()) {
+        // The editor was closed, or Disconnect was chosen, while the server was answering:
+        // kept, the session would belong to nobody and stay open.
+        await holder.session.close().catch(() => undefined);
+        throw new DbError('cancelled', msg('The connection was closed while it was being opened'));
+      }
       this.holders.set(owner, holder);
       this.setState(connectionId, { status: 'connected' });
       this.logger.info(`Connected "${config.name}" for ${owner}`);
       return holder;
     } catch (error) {
+      if (this.disposed || dropped()) {
+        if (!this.disposed) {
+          this.setState(
+            connectionId,
+            this.connectedIds().includes(connectionId) ? { status: 'connected' } : DISCONNECTED,
+          );
+        }
+        throw toDbError(error, 'connection-failed');
+      }
       const dbError = toDbError(error, 'connection-failed');
       this.logger.error(`Could not connect "${config.name}"`, dbError);
       this.setState(connectionId, { status: 'error', error: errorMessage(dbError) });

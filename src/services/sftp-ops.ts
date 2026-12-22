@@ -3,14 +3,14 @@
 // task checks its abort signal between files and inside the stream.
 
 import { createReadStream, createWriteStream } from 'node:fs';
-import { lstat, mkdir, readdir, unlink } from 'node:fs/promises';
+import { lstat, mkdir, readdir, realpath, rename, stat, unlink } from 'node:fs/promises';
 import { join } from 'node:path';
 import { Transform, type Readable, type Writable } from 'node:stream';
 import { finished, pipeline } from 'node:stream/promises';
 import { DbError } from '../core/errors';
 import { msg } from '../core/user-message';
 import { baseName, isInside, joinRemote, parentPath } from '../shared/remote-path';
-import type { SftpEntry, SftpSession } from './sftp-types';
+import type { SftpEntry, SftpSession, SftpStat } from './sftp-types';
 
 export interface TransferProgress {
   /** Files finished so far. */
@@ -83,30 +83,133 @@ function counting(counter: Counter, current: string, control: TransferControl): 
   });
 }
 
-/** Moves one stream into another, counting the bytes; the target is removed if it fails. */
+/** What a copy is called until it is whole. */
+const PART_SUFFIX = '.datanest-part';
+
+/** Where the bytes of a copy go, and what makes them the file. */
+interface Destination {
+  readonly out: Writable;
+  /** The copy is whole: puts it in place. */
+  commit(): Promise<void>;
+  /** The copy failed: removes what was written, never the file it was to replace. */
+  discard(): Promise<void>;
+}
+
+/** Moves a stream into a destination, counting the bytes. */
 async function pump(
   from: Readable,
-  to: Writable,
+  to: Destination,
   counter: Counter,
   current: string,
   control: TransferControl,
-  discard: () => Promise<void>,
 ): Promise<void> {
   try {
     await pipeline(
       from,
       counting(counter, current, control),
-      to,
+      to.out,
       control.signal === undefined ? {} : { signal: control.signal },
     );
   } catch (error) {
     from.destroy();
-    to.destroy();
-    await discard().catch(() => undefined);
+    to.out.destroy();
+    await to.discard().catch(() => undefined);
     throw isAbort(error) ? cancelled() : error;
   }
+  await to.commit();
   counter.files += 1;
   control.onProgress?.({ files: counter.files, bytes: counter.bytes, current });
+}
+
+/**
+ * A file of the server to write (V17.4). One that is already there is replaced only once
+ * the new content is whole: it is written next to it and renamed over it, so a lost link or
+ * a cancel leaves the old file as it was. Where that cannot be done without changing whose
+ * file it is, or the folder takes no new files, the file is written in place.
+ */
+async function remoteDestination(
+  session: SftpSession,
+  path: string,
+  mode?: number,
+): Promise<Destination> {
+  const old = await session.stat(path);
+  if (old?.kind === 'file') {
+    // A link keeps pointing where it did: what it leads to is replaced.
+    const real = await session.realpath(path);
+    const part = `${real}${PART_SUFFIX}`;
+    if (await preparePart(session, part, old)) {
+      return {
+        out: await session.openWrite(part, old.mode & 0o7777),
+        commit: async () => {
+          try {
+            await session.replace(part, real);
+          } catch (error) {
+            if (await exists(session, real)) {
+              await session.unlink(part).catch(() => undefined);
+              throw error;
+            }
+            // Without its old file the part is the only copy left: it stays.
+            throw new DbError(
+              'internal',
+              msg('{0} could not be put in place; its new content is in {1}', real, part),
+              { cause: error },
+            );
+          }
+        },
+        discard: () => session.unlink(part),
+      };
+    }
+  }
+  return {
+    out: await session.openWrite(path, mode),
+    commit: () => Promise.resolve(),
+    // What was there before is gone already; only a file this copy made is removed.
+    discard: () => (old === undefined ? session.unlink(path) : Promise.resolve()),
+  };
+}
+
+/** Makes the empty part with the owner and rights of the file it will replace; false if it cannot. */
+async function preparePart(session: SftpSession, part: string, old: SftpStat): Promise<boolean> {
+  try {
+    await writeInto(await session.openWrite(part, old.mode & 0o7777), new Uint8Array());
+  } catch {
+    return false;
+  }
+  try {
+    const made = await session.stat(part);
+    if (
+      old.uid !== undefined &&
+      old.gid !== undefined &&
+      (made?.uid !== old.uid || made.gid !== old.gid)
+    ) {
+      await session.chown(part, old.uid, old.gid);
+    }
+    if (made !== undefined && (made.mode & 0o7777) !== (old.mode & 0o7777)) {
+      // The server's umask took some of the rights away.
+      await session.chmod(part, old.mode & 0o7777);
+    }
+    return true;
+  } catch {
+    await session.unlink(part).catch(() => undefined);
+    return false;
+  }
+}
+
+async function writeInto(out: Writable, data: Uint8Array): Promise<void> {
+  out.end(data);
+  await finished(out);
+}
+
+/** The same for a file of this machine. */
+async function localDestination(path: string): Promise<Destination> {
+  const old = await stat(path).catch(() => undefined);
+  const real = old === undefined ? path : await realpath(path);
+  const part = `${real}${PART_SUFFIX}`;
+  return {
+    out: createWriteStream(part, old === undefined ? {} : { mode: old.mode & 0o777 }),
+    commit: () => rename(part, real),
+    discard: () => unlink(part),
+  };
 }
 
 function finish(counter: Counter): TransferResult {
@@ -153,16 +256,21 @@ function tooLarge(path: string, size: number, maxBytes: number): DbError {
   );
 }
 
-/** Writes the whole content into a file, created or emptied first. */
+/** Writes the whole content into a file; one that is there is replaced once it is written. */
 export async function writeBuffer(
   session: SftpSession,
   path: string,
   data: Uint8Array,
   mode?: number,
 ): Promise<void> {
-  const out = await session.openWrite(path, mode);
-  out.end(data);
-  await finished(out);
+  const to = await remoteDestination(session, path, mode);
+  try {
+    await writeInto(to.out, data);
+  } catch (error) {
+    await to.discard().catch(() => undefined);
+    throw error;
+  }
+  await to.commit();
 }
 
 /** The entry a path names, as its folder lists it (so a link stays a link); undefined if none. */
@@ -241,7 +349,7 @@ async function downloadInto(
     return;
   }
   const { stream } = await session.openRead(remote);
-  await pump(stream, createWriteStream(local), counter, remote, control, () => unlink(local));
+  await pump(stream, await localDestination(local), counter, remote, control);
 }
 
 /** Copies a file or a folder of this machine to the server. */
@@ -279,8 +387,8 @@ async function uploadInto(
     counter.skipped += 1;
     return;
   }
-  const out = await session.openWrite(remote, found.mode & 0o777);
-  await pump(createReadStream(local), out, counter, local, control, () => session.unlink(remote));
+  const to = await remoteDestination(session, remote, found.mode & 0o777);
+  await pump(createReadStream(local), to, counter, local, control);
 }
 
 /**
@@ -334,9 +442,14 @@ async function copyInto(
     }
     return;
   }
-  const { stream } = await from.openRead(fromPath);
-  const out = await to.openWrite(toPath);
-  await pump(stream, out, counter, fromPath, control, () => to.unlink(toPath));
+  // The destination first: a read stream left waiting while it fails would never be closed.
+  const destination = await remoteDestination(to, toPath);
+  const { stream } = await from.openRead(fromPath).catch(async (error: unknown) => {
+    destination.out.destroy();
+    await destination.discard().catch(() => undefined);
+    throw error;
+  });
+  await pump(stream, destination, counter, fromPath, control);
 }
 
 /**

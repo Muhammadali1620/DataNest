@@ -44,6 +44,43 @@ describe('QueryHistory', () => {
     history = make();
   });
 
+  describe('two windows (V17.4)', () => {
+    it('keep what the other one recorded', () => {
+      const other = make();
+      run('SELECT 1');
+      clock += 1000;
+      other.record({ sql: 'SELECT 2', connectionId: 'c1', durationMs: 1 });
+      run('SELECT 3');
+      expect(
+        make()
+          .list()
+          .map((entry) => entry.sql),
+      ).toEqual(['SELECT 3', 'SELECT 2', 'SELECT 1']);
+      let told = 0;
+      other.onDidChange(() => {
+        told += 1;
+      });
+      expect(other.reload()).toBe(true);
+      expect(other.reload()).toBe(false);
+      expect(told).toBe(1);
+      expect(other.size).toBe(3);
+      other.clear();
+      run('SELECT 4');
+      expect(
+        make()
+          .list()
+          .map((entry) => entry.sql),
+      ).toEqual(['SELECT 4']);
+    });
+
+    it('keep the entries at hand when the saved ones cannot be read', async () => {
+      run('SELECT 1');
+      await state.update(HISTORY_STATE_KEY, { version: 99 });
+      expect(history.reload()).toBe(false);
+      expect(history.size).toBe(1);
+    });
+  });
+
   describe('recording', () => {
     it('keeps what ran, where and how it went', () => {
       run('SELECT 1', { database: 'app', durationMs: 12.6, rows: 1 });

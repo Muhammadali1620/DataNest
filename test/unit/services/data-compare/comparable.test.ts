@@ -51,6 +51,17 @@ describe('canonicalJson', () => {
     );
   });
 
+  it('tells big numbers apart, and spellings of one number not (V17.4)', () => {
+    expect(canonicalJson('[12345678901234567890]')).toBe('[12345678901234567890]');
+    expect(canonicalJson('[12345678901234567890]')).not.toBe(
+      canonicalJson('[12345678901234567891]'),
+    );
+    expect(canonicalJson('{"a":1.50,"b":1e3}')).toBe(canonicalJson('{"b":1000,"a":1.5}'));
+    expect(canonicalJson('["1.50","a\\"2.0"]')).toBe('["1.50","a\\"2.0"]');
+    // Written out, this one would not fit in memory.
+    expect(canonicalJson('[1E999999999]')).toBe('[1e999999999]');
+  });
+
   it('leaves text that is not JSON as it is', () => {
     expect(canonicalJson('{not json')).toBe('{not json');
   });

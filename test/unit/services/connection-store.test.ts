@@ -40,6 +40,30 @@ describe('ConnectionStore', () => {
     store = new ConnectionStore({ state, secrets, logger });
   });
 
+  describe('two windows (V17.4)', () => {
+    it('keep what the other one saved', async () => {
+      const other = new ConnectionStore({ state, secrets, logger });
+      const mine = await store.add(mysqlInput);
+      const theirs = await other.add({ ...mysqlInput, name: 'Theirs' });
+      await other.createFolder('Shared');
+      await store.setColor(mine.id, 'red');
+      expect(store.list().map((item) => item.name)).toEqual(['Local MySQL', 'Theirs']);
+      await other.remove(theirs.id);
+      await store.add({ ...mysqlInput, name: 'Third' });
+      const fresh = new ConnectionStore({ state, secrets, logger });
+      expect(fresh.list().map((item) => item.name)).toEqual(['Local MySQL', 'Third']);
+      expect(fresh.folders()).toEqual(['Shared']);
+      expect(fresh.get(mine.id)?.color).toBe('red');
+    });
+
+    it('keep the list at hand when the saved one cannot be read', async () => {
+      await store.add(mysqlInput);
+      await state.update('connections', { version: 99 });
+      expect(store.reload()).toBe(false);
+      expect(store.list()).toHaveLength(1);
+    });
+  });
+
   describe('add', () => {
     it('adds a connection with a unique id and persists it', async () => {
       const first = await store.add(mysqlInput, 'secret');

@@ -204,10 +204,21 @@ export class ConnectionStore {
 
   /**
    * Reads the saved list again, e.g. after the editor's Settings Sync brought another
-   * machine's (V10.2.5). True, and listeners told, when something changed.
+   * machine's (V10.2.5). True, and listeners told, when something changed. Every change
+   * starts with it: another window may have saved since, and the list is written whole
+   * (V17.4).
    */
   reload(): boolean {
-    const loaded = this.load();
+    const raw = this.state.get(CONNECTIONS_STATE_KEY);
+    let loaded: { items: ConnectionConfig[]; folders: string[] };
+    try {
+      loaded = this.parse(raw);
+    } catch (error) {
+      // A newer version in another window may write what this one cannot read; the list
+      // at hand is worth more than none.
+      this.logger.warn('The saved connections could not be read again', error);
+      return false;
+    }
     const folders = withReferenced(loaded.folders, loaded.items);
     if (
       JSON.stringify(loaded.items) === JSON.stringify(this.items) &&
@@ -242,6 +253,7 @@ export class ConnectionStore {
    * made too when it is missing (V13.8).
    */
   async createFolder(name: string): Promise<string> {
+    this.reload();
     const folder = checkedFolderPath(name);
     if (this.folderList.includes(folder)) {
       throw new DbError('unsupported', msg('A folder named "{0}" already exists', folder));
@@ -256,6 +268,7 @@ export class ConnectionStore {
    * folders inside and their connections too.
    */
   async renameFolder(from: string, to: string): Promise<string> {
+    this.reload();
     const target = checkedFolderPath(to);
     this.requireFolder(from);
     if (target === from) {
@@ -286,6 +299,7 @@ export class ConnectionStore {
    * that already has a subfolder of the same name takes the contents in (merged).
    */
   async removeFolder(name: string): Promise<void> {
+    this.reload();
     this.requireFolder(name);
     const up = parentFolder(name);
     const lifted = (folder: string): string | undefined =>
@@ -316,6 +330,7 @@ export class ConnectionStore {
    * or into what it holds; a name taken in the destination is refused.
    */
   async moveFolder(name: string, destination: FolderDestination = {}): Promise<void> {
+    this.reload();
     this.requireFolder(name);
     const { parent, before } = destination;
     if (parent !== undefined) {
@@ -367,6 +382,7 @@ export class ConnectionStore {
    * front of one connection there, or after the last one. Unknown ids are ignored.
    */
   async moveConnections(ids: readonly string[], destination: MoveDestination): Promise<void> {
+    this.reload();
     const { folder } = destination;
     if (folder !== undefined) {
       this.requireFolder(folder);
@@ -395,6 +411,7 @@ export class ConnectionStore {
 
   /** Replaces the database and schema filter of a connection (V4.10). */
   async setFilter(id: string, filter: VisibilityFilter | undefined): Promise<void> {
+    this.reload();
     const current = this.get(id);
     if (current === undefined) {
       throw new DbError('not-found', msg('Connection "{0}" does not exist', id));
@@ -404,6 +421,7 @@ export class ConnectionStore {
   }
 
   async setColor(id: string, color: ConnectionColor | undefined): Promise<void> {
+    this.reload();
     const project = this.projects?.get(id);
     if (project !== undefined) {
       const { color: _old, id: _id, ...rest } = project;
@@ -449,6 +467,7 @@ export class ConnectionStore {
     ssh: SshSecretValues = {},
     options: AddOptions = {},
   ): Promise<ConnectionConfig> {
+    this.reload();
     let config: ConnectionConfig;
     if (options.project === undefined) {
       config = { ...normalizeInput(input), id: crypto.randomUUID() };
@@ -489,6 +508,7 @@ export class ConnectionStore {
     proxyPassword: PasswordChange = { kind: 'keep' },
     registrySecret: PasswordChange = { kind: 'keep' },
   ): Promise<ConnectionConfig> {
+    this.reload();
     const index = this.items.findIndex((item) => item.id === id);
     const before = this.items[index] ?? this.projects?.get(id);
     if (before === undefined) {
@@ -545,6 +565,7 @@ export class ConnectionStore {
    * project connection is shared through a file, so it cannot be switched off here.
    */
   async setDisabled(id: string, disabled: boolean): Promise<void> {
+    this.reload();
     const index = this.items.findIndex((item) => item.id === id);
     const before = this.items[index];
     if (before === undefined) {
@@ -567,6 +588,7 @@ export class ConnectionStore {
 
   /** Removes the config and its secrets. Removing a missing id is a no-op. */
   async remove(id: string): Promise<void> {
+    this.reload();
     const removed = this.get(id);
     if (removed === undefined) {
       return;
@@ -741,20 +763,24 @@ export class ConnectionStore {
 
   private load(): { items: ConnectionConfig[]; folders: string[] } {
     const raw = this.state.get(CONNECTIONS_STATE_KEY);
-    if (raw === undefined) {
-      return { items: [], folders: [] };
-    }
     try {
-      const parsed = stateSchema.parse(raw);
-      return tidyFolders({
-        items: parsed.items,
-        folders: parsed.version === 2 ? parsed.folders : [],
-      });
+      return this.parse(raw);
     } catch (error) {
       // Broken state must not brick the extension: start empty, keep the log loud.
       this.logger.error('Saved connections are corrupted and were ignored', error);
       return { items: [], folders: [] };
     }
+  }
+
+  private parse(raw: unknown): { items: ConnectionConfig[]; folders: string[] } {
+    if (raw === undefined) {
+      return { items: [], folders: [] };
+    }
+    const parsed = stateSchema.parse(raw);
+    return tidyFolders({
+      items: parsed.items,
+      folders: parsed.version === 2 ? parsed.folders : [],
+    });
   }
 
   private async save(

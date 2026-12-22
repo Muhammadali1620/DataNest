@@ -49,6 +49,8 @@ export interface SftpSession {
   rmdir(path: string): Promise<void>;
   unlink(path: string): Promise<void>;
   rename(from: string, to: string): Promise<void>;
+  /** Renames a file over another one, in one step where the server can (OpenSSH). */
+  replace(from: string, to: string): Promise<void>;
   chmod(path: string, mode: number): Promise<void>;
   /** Changes the numeric owner and group of the path (the link itself is not followed by name). */
   chown(path: string, uid: number, gid: number): Promise<void>;

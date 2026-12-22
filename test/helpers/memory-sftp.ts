@@ -251,7 +251,8 @@ export class MemorySftpFs {
       }
     };
     sftp.on('REALPATH', (reqid, raw) => {
-      const path = normalize(raw, this.home);
+      // Like OpenSSH: a link is followed to what it leads to.
+      const { path } = this.resolve(normalize(raw, this.home), true);
       this.log.push(`REALPATH ${path}`);
       sftp.name(reqid, [{ filename: path, longname: path, attrs: {} as Attributes }]);
     });

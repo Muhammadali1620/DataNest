@@ -220,8 +220,10 @@ export class ConnectionStore {
       return false;
     }
     const folders = withReferenced(loaded.folders, loaded.items);
+    // Both sides go through the schema: it orders the fields, and order is no change.
+    const own = this.parse({ version: 2, items: this.items, folders: this.folderList });
     if (
-      JSON.stringify(loaded.items) === JSON.stringify(this.items) &&
+      JSON.stringify(loaded.items) === JSON.stringify(own.items) &&
       JSON.stringify(folders) === JSON.stringify(this.folderList)
     ) {
       return false;

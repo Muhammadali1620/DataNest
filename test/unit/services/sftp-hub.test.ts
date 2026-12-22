@@ -38,6 +38,7 @@ class FakeSession implements SftpSession {
   rmdir = vi.fn(() => Promise.resolve());
   unlink = vi.fn(() => Promise.resolve());
   rename = vi.fn(() => Promise.resolve());
+  replace = vi.fn(() => Promise.resolve());
   chmod = vi.fn(() => Promise.resolve());
   chown = vi.fn(() => Promise.resolve());
 }

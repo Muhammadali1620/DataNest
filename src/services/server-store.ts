@@ -117,12 +117,14 @@ export class ServerStore {
   reload(): boolean {
     let loaded: SshServerConfig[];
     try {
-      loaded = this.parse();
+      loaded = this.parse(this.state.get(SERVERS_STATE_KEY));
     } catch (error) {
       this.logger.warn('The saved servers could not be read again', error);
       return false;
     }
-    if (JSON.stringify(loaded) === JSON.stringify(this.items)) {
+    // Both sides go through the schema: it orders the fields, and order is no change.
+    const own = this.parse({ version: 1, items: this.items });
+    if (JSON.stringify(loaded) === JSON.stringify(own)) {
       return false;
     }
     this.items = loaded;
@@ -257,7 +259,7 @@ export class ServerStore {
 
   private load(): SshServerConfig[] {
     try {
-      return this.parse();
+      return this.parse(this.state.get(SERVERS_STATE_KEY));
     } catch (error) {
       // Broken state must not brick the extension: start empty, keep the log loud.
       this.logger.error('Saved servers are corrupted and were ignored', error);
@@ -265,8 +267,7 @@ export class ServerStore {
     }
   }
 
-  private parse(): SshServerConfig[] {
-    const raw = this.state.get(SERVERS_STATE_KEY);
+  private parse(raw: unknown): SshServerConfig[] {
     return raw === undefined ? [] : stateSchema.parse(raw).items;
   }
 

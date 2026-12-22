@@ -204,9 +204,10 @@ describe('sqliteRebuildWith', () => {
     expect(plan.statements).toContain(
       'ALTER TABLE "products__datanest_rebuild" RENAME TO "products"',
     );
-    expect(plan.statements.slice(-2)).toEqual([
+    expect(plan.statements.slice(-3)).toEqual([
       'CREATE INDEX ix_price ON products (price)',
       'COMMIT',
+      'PRAGMA foreign_keys = ON',
     ]);
     expect(plan.notes).toEqual(['rebuild']);
     expect(plan.recovery).toContain('ROLLBACK');

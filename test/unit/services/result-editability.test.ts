@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type { ColumnInfo } from '../../../src/core/model/objects';
+import type { ColumnInfo, ObjectScope } from '../../../src/core/model/objects';
 import { syntaxOf } from '../../../src/core/sql/tokenizer';
 import { analyzeEditability, tableRefOf } from '../../../src/services/result-editability';
 import { FakeMetadata } from '../../helpers/fake-driver';
@@ -47,6 +47,23 @@ describe('analyzeEditability', () => {
       ['id'],
     );
     expect(result).toMatchObject({ editable: false, reason: 'connection-read-only' });
+  });
+
+  it('never edits a graph or a wide-column store, without asking the server', async () => {
+    for (const [driver, reason] of [
+      ['neo4j', 'graph'],
+      ['cassandra', 'wide-column'],
+    ] as const) {
+      const metadata = new FakeMetadata();
+      const context = { metadata, syntax: syntaxOf(driver), schemas: false, driver };
+      const result = await analyzeEditability(
+        { ...context, logger: new RecordingLogger() },
+        'SELECT * FROM users',
+        ['id'],
+      );
+      expect(result).toEqual({ editable: false, reason });
+      expect(metadata.calls).toEqual([]);
+    }
   });
 
   it('says a plain select of a keyed table is editable, with the server spelling of the name', async () => {
@@ -201,5 +218,67 @@ describe('analyzeEditability', () => {
     expect(await kindOf('oracle')).toBe('datetime');
     expect(await kindOf('mysql')).toBe('date');
     expect(await kindOf(undefined)).toBe('date');
+  });
+});
+
+describe('analyzeEditability and where the session stands (V17.4)', () => {
+  function setup(scope: ObjectScope, options: { schemas?: boolean; database?: string } = {}) {
+    const metadata = new FakeMetadata();
+    metadata.schemas = ['public', 'shop'];
+    metadata.tables = [{ name: 'users', kind: 'table' }];
+    metadata.columns = [column('id', { primaryKey: true })];
+    metadata.currentScope = () => Promise.resolve(scope);
+    const analyze = (sql: string) =>
+      analyzeEditability(
+        {
+          metadata,
+          syntax: syntaxOf(options.schemas === true ? 'mssql' : 'mysql'),
+          schemas: options.schemas === true,
+          logger: new RecordingLogger(),
+          database: options.database,
+        },
+        sql,
+        ['id'],
+      );
+    return { metadata, analyze };
+  }
+
+  it('names the database USE switched to, and remembers the place', async () => {
+    const { metadata, analyze } = setup({ database: 'archive' }, { database: 'shop' });
+    expect(await analyze('SELECT * FROM users')).toMatchObject({
+      editable: true,
+      table: { database: 'archive', name: 'users' },
+      place: { written: { name: 'users' }, scope: { database: 'archive' } },
+    });
+    expect(metadata.calls).toContain('listTables:archive/');
+  });
+
+  it('keeps the name short in the database of the editor', async () => {
+    const { analyze } = setup({ database: 'shop' }, { database: 'shop' });
+    const edit = await analyze('SELECT * FROM users');
+    expect(edit.editable && edit.table).toEqual({ name: 'users' });
+  });
+
+  it('takes the schema the search path leads to', async () => {
+    const { metadata, analyze } = setup({ schema: 'shop' }, { schemas: true, database: 'main' });
+    const edit = await analyze('SELECT * FROM users');
+    expect(edit.editable && edit.table).toEqual({ schema: 'shop', name: 'users' });
+    // The database is in the reads only, so the cache never mixes two databases.
+    expect(metadata.calls).toContain('listTables:main/shop');
+  });
+
+  it('refuses a table of another SQL Server database, which a save would miss', async () => {
+    const { analyze } = setup({ database: 'shop' }, { schemas: true });
+    expect(await analyze('SELECT * FROM archive.public.users')).toEqual({
+      editable: false,
+      reason: 'table-not-found',
+    });
+    expect(await analyze('SELECT * FROM Shop.public.users')).toMatchObject({ editable: true });
+  });
+
+  it('is read-only, not an error, when the place cannot be read', async () => {
+    const { metadata, analyze } = setup({});
+    metadata.currentScope = () => Promise.reject(new Error('gone'));
+    expect(await analyze('SELECT * FROM users')).toEqual({ editable: false, reason: 'failed' });
   });
 });

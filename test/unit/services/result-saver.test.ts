@@ -48,7 +48,7 @@ const noMetadata: MetadataReader = {
 
 /** A session that records statements and answers as a script says. */
 class ScriptedSession implements Session {
-  readonly metadata = noMetadata;
+  metadata: MetadataReader = noMetadata;
   readonly executed: string[] = [];
   /** Rows the re-read of the result returns. */
   reread: CellValue[][] = [
@@ -190,6 +190,76 @@ describe('ResultSaver', () => {
       expect(store.get(id)?.changedCells).toBe(1);
     });
 
+    describe('when the session has moved since the rows were read (V17.4)', () => {
+      const place = { written: { name: 'users' }, scope: { database: 'shop' } };
+
+      function moveTo(currentScope: MetadataReader['currentScope']): void {
+        session.metadata = {
+          ...noMetadata,
+          ...(currentScope === undefined ? {} : { currentScope }),
+        };
+        id = addResult({ edit: { ...EDIT, place } });
+        makeChanges();
+      }
+
+      it('saves nothing after USE, and keeps the changes', async () => {
+        moveTo(() => Promise.resolve({ database: 'archive' }));
+        expect(await saver.save(id)).toMatchObject({ ok: false, code: 'moved' });
+        expect(session.executed).toEqual([]);
+        expect(store.get(id)?.changedCells).toBe(1);
+      });
+
+      it('saves nothing when the search path leads to another schema', async () => {
+        moveTo(() => Promise.resolve({ database: 'shop', schema: 'other' }));
+        expect(await saver.save(id)).toMatchObject({ ok: false, code: 'moved' });
+      });
+
+      it('saves where the session still stands, asking by the written name', async () => {
+        const asked: unknown[] = [];
+        moveTo((table) => {
+          asked.push(table);
+          return Promise.resolve({ database: 'shop' });
+        });
+        expect(await saver.save(id)).toMatchObject({ ok: true });
+        expect(asked).toEqual([{ name: 'users' }]);
+      });
+
+      it('reports the error when the place cannot be read', async () => {
+        moveTo(() => Promise.reject(new DbError('connection-failed', 'gone')));
+        expect(await saver.save(id)).toMatchObject({ ok: false, code: 'connection-failed' });
+        expect(session.executed).toEqual([]);
+      });
+
+      it('trusts a session that cannot tell', async () => {
+        moveTo(undefined);
+        expect(await saver.save(id)).toMatchObject({ ok: true });
+      });
+    });
+
+    it('takes no edits while the changes are being saved (V17.4)', async () => {
+      makeChanges();
+      const saving = saver.save(id);
+      const text = { kind: 'text', text: 'late' } as const;
+      expect(editor.editCell(id, 0, 1, text)).toEqual({ ok: false, error: 'saving' });
+      expect(editor.rowAction(id, 'add', [])).toEqual({ ok: false, error: 'saving' });
+      expect(
+        editor.fillCells(id, { top: 0, bottom: 1, columns: [1] }, { kind: 'value', input: text }),
+      ).toEqual({ ok: false, error: 'saving' });
+      expect(editor.setFromFile(id, 0, 1, new Uint8Array([65]))).toEqual({
+        ok: false,
+        error: 'saving',
+      });
+      expect(await saving).toMatchObject({ ok: true });
+      expect(editor.editCell(id, 0, 1, text)).toEqual({ ok: true });
+    });
+
+    it('takes edits again after a save that failed', async () => {
+      makeChanges();
+      session.fail = (sql) => (sql.startsWith('UPDATE') ? new DbError('syntax', 'no') : undefined);
+      expect(await saver.save(id)).toMatchObject({ ok: false });
+      expect(editor.editCell(id, 0, 1, { kind: 'text', text: 'again' })).toEqual({ ok: true });
+    });
+
     it('refuses to save into a failed transaction', async () => {
       makeChanges();
       session.transaction = 'failed';
@@ -228,11 +298,12 @@ describe('ResultSaver', () => {
     it('reads back up to the row limit, or the page size for a table view', async () => {
       makeChanges();
       await saver.save(id);
-      expect(session.limits.at(-1)).toBe(1000);
+      // One more than is kept, to see that there are more.
+      expect(session.limits.at(-1)).toBe(1001);
       const paged = addResult({ page: { offset: 0, pageSize: 50 } });
       editor.editCell(paged, 0, 1, { kind: 'text', text: 'x' });
       await saver.save(paged);
-      expect(session.limits.at(-1)).toBe(50);
+      expect(session.limits.at(-1)).toBe(51);
     });
 
     it('keeps the sort the user chose', async () => {

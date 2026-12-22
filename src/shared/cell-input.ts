@@ -36,6 +36,10 @@ export function inputKindOf(dataType: string | undefined, driver?: DriverId): In
   if (type === '') {
     return 'text';
   }
+  if (type.endsWith('[]')) {
+    // A PostgreSQL array is typed as `{1,2}`, whatever its elements are.
+    return 'text';
+  }
   if (/^enum(8|16)?\s*\(/u.test(type)) {
     return 'enum';
   }
@@ -115,10 +119,12 @@ export type ParsedInput =
 const ZONE = '(?:Z|[+-]\\d{2}(?::?\\d{2})?)?';
 /** Oracle and SQL Server print the zone after a space: `… 12:00:00.1234567 +03:00`. */
 const SPACED_ZONE = / (?=Z$|[+-]\d{2}(?::?\d{2})?$)/u;
+/** PostgreSQL's dates and timestamps beyond every other; the other servers refuse the word. */
+const INFINITE = /^-?infinity$/iu;
 const INTEGER = /^[+-]?\d+$/u;
 const NUMBER = /^[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?$/u;
 const DATE = /^(\d{4})-(\d{2})-(\d{2})$/u;
-const TIME = new RegExp(`^-?\\d{1,3}:[0-5]\\d(?::[0-5]\\d(?:\\.\\d{1,6})?)?${ZONE}$`, 'u');
+const TIME = new RegExp(`^-?\\d{1,3}:[0-5]\\d(?::[0-5]\\d(?:\\.\\d{1,9})?)?${ZONE}$`, 'u');
 const DATETIME = new RegExp(
   `^(\\d{4})-(\\d{2})-(\\d{2})[ T](\\d{2}):[0-5]\\d(?::[0-5]\\d(?:\\.\\d{1,9})?)? ?${ZONE}$`,
   'u',
@@ -189,6 +195,9 @@ export function parseCellInput(
         : { ok: false, problem: 'invalid-boolean' };
     }
     case 'date': {
+      if (INFINITE.test(input.trim())) {
+        return { ok: true, value: { kind: 'datetime', text: input.trim().toLowerCase() } };
+      }
       const match = DATE.exec(input.trim());
       if (match === null || !isCalendarDate(Number(match[1]), Number(match[2]), Number(match[3]))) {
         return { ok: false, problem: 'invalid-date' };
@@ -203,6 +212,9 @@ export function parseCellInput(
     }
     case 'datetime': {
       const text = input.trim();
+      if (INFINITE.test(text)) {
+        return { ok: true, value: { kind: 'datetime', text: text.toLowerCase() } };
+      }
       const match = DATETIME.exec(text);
       const hour = Number(match?.[4]);
       if (

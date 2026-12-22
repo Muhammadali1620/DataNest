@@ -4,6 +4,7 @@
 
 import { errorMessage, toDbError } from '../core/errors';
 import type { Logger } from '../core/logging/logger';
+import type { EditableResult } from '../core/model/editability';
 import type { Dialect, ResultColumn, Session } from '../drivers/driver';
 import { buildChangeStatements, type ChangeStatement } from './change-sql';
 import type { ConnectionManager } from './connection-manager';
@@ -12,7 +13,7 @@ import { msg } from '../core/user-message';
 
 export interface SaveFailure {
   readonly ok: false;
-  /** `busy`, `not-editable`, `no-changes`, `row-missing`, or a database error code. */
+  /** `busy`, `not-editable`, `no-changes`, `moved`, `row-missing`, or a database error code. */
   readonly code: string;
   readonly message: string;
   /** The statement that failed, when one did. */
@@ -77,6 +78,7 @@ export interface ResultSaverDeps {
 
 interface Prepared {
   readonly summary: ResultSummary;
+  readonly edit: EditableResult;
   /** Where the rows came from; a result without one is refused before this. */
   readonly origin: ResultOrigin;
   readonly statements: ChangeStatement[];
@@ -122,9 +124,11 @@ export class ResultSaver {
       return failure('busy', msg('These changes are already being saved'));
     }
     this.saving.add(resultId);
+    const release = this.deps.results.holdEdits(resultId);
     try {
       return await this.run(resultId);
     } finally {
+      release();
       this.saving.delete(resultId);
     }
   }
@@ -134,7 +138,7 @@ export class ResultSaver {
     if ('ok' in prepared) {
       return prepared;
     }
-    const { summary, origin, statements, dialect } = prepared;
+    const { summary, edit, origin, statements, dialect } = prepared;
     let session: Session;
     try {
       session = await this.deps.manager.acquire(origin.owner, origin.target);
@@ -149,6 +153,19 @@ export class ResultSaver {
         'transaction-failed',
         msg('The open transaction of this editor failed; roll it back before saving'),
       );
+    }
+    try {
+      if (await movedAway(session, edit)) {
+        return failure(
+          'moved',
+          msg(
+            'This editor has switched to another database or schema since the rows were read (USE, SET search_path), where the table name means another table. Nothing was saved. Switch back or run the query again.',
+          ),
+        );
+      }
+    } catch (error) {
+      const dbError = toDbError(error);
+      return failure(dbError.code, dbError.message);
     }
     const fence = fenceOf(dialect, state === 'open');
     let current: string | undefined;
@@ -165,7 +182,7 @@ export class ResultSaver {
               ? msg(
                   'A row was not found: it was changed or deleted since it was read. Nothing was saved.',
                 )
-              : summary.edit?.editable === true && summary.edit.keyless === true
+              : edit.keyless === true
                 ? msg(
                     '{0} rows have exactly these values, and the table has no key to tell them apart. Nothing was saved.',
                     affected,
@@ -218,7 +235,13 @@ export class ResultSaver {
       if (statements.length === 0) {
         return failure('no-changes', msg('There are no changes to save'));
       }
-      return { summary, origin: summary.origin, statements, dialect: driver.dialect };
+      return {
+        summary,
+        edit: summary.edit,
+        origin: summary.origin,
+        statements,
+        dialect: driver.dialect,
+      };
     } catch (error) {
       const dbError = toDbError(error);
       return failure(dbError.code, dbError.message);
@@ -241,7 +264,7 @@ export class ResultSaver {
       let columns: readonly ResultColumn[] = [];
       const rows: ResultRow[] = [];
       let truncated = false;
-      for await (const event of session.execute(summary.statement, { rowLimit })) {
+      for await (const event of session.execute(summary.statement, { rowLimit: rowLimit + 1 })) {
         if (event.kind === 'columns') {
           columns = event.columns;
         } else if (event.kind === 'rows') {
@@ -262,6 +285,16 @@ export class ResultSaver {
       return false;
     }
   }
+}
+
+/** True when the table name of the statement leads elsewhere now than when the rows were read. */
+async function movedAway(session: Session, edit: EditableResult): Promise<boolean> {
+  if (edit.place === undefined) {
+    return false;
+  }
+  const { written, scope } = edit.place;
+  const now = await session.metadata.currentScope?.(written);
+  return now !== undefined && (now.database !== scope.database || now.schema !== scope.schema);
 }
 
 /** Runs one statement to its end and reports the rows it affected. */

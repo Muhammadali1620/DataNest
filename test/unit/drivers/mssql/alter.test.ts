@@ -47,6 +47,19 @@ describe('mssql alterTable', () => {
     ]);
   });
 
+  it('restates the collation of a text column along with it (V17.4)', () => {
+    const background: TableBackground = {
+      ...NO_BACKGROUND,
+      columnAttributes: new Map([['note', { collation: 'Latin1_General_BIN2' }]]),
+    };
+    const change = (patch: { type: string; length: string }) =>
+      body(withColumn(before, 'note', patch), background)[0];
+    expect(change({ type: 'nvarchar', length: '80' })).toBe(
+      'ALTER TABLE [sales].[orders] ALTER COLUMN [note] nvarchar(80) COLLATE Latin1_General_BIN2 NULL',
+    );
+    expect(change({ type: 'int', length: '' })).not.toContain('COLLATE');
+  });
+
   it('restates the type when only nullability changes, and keeps key columns NOT NULL', () => {
     expect(body(withColumn(before, 'customer_id', { nullable: false }))).toEqual([
       'ALTER TABLE [sales].[orders] ALTER COLUMN [customer_id] int NOT NULL',

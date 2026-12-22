@@ -128,6 +128,14 @@ describe('ManagedSession', () => {
       expect(lost).toHaveBeenCalledTimes(1);
     });
 
+    it('tells where the session stands when the driver can (V17.4)', async () => {
+      expect(managed(fake()).session.metadata.currentScope === undefined).toBe(true);
+      const inner = fake();
+      inner.metadata.currentScope = (table) => Promise.resolve({ database: `of-${table.name}` });
+      const { session } = managed(inner);
+      expect(await session.metadata.currentScope?.({ name: 't' })).toEqual({ database: 'of-t' });
+    });
+
     it('reports a lost link from any reader', async () => {
       const inner = fake();
       inner.metadata.error = linkLostError();

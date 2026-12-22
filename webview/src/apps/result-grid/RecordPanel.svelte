@@ -15,7 +15,7 @@
     /** The row shown, or undefined when no cell is focused. */
     row: number | undefined;
     rowCount: number;
-    /** Changes whenever the row's values may have changed, so open edits start over. */
+    /** Changes when the fields show another row, so open edits start over. */
     rowKey: string;
     columns: readonly ResultColumnInfo[];
     /** The row's cells; undefined while it is being fetched. */
@@ -39,7 +39,7 @@
     rowCount,
     rowKey,
     columns,
-    cells,
+    cells: fetched,
     editColumns,
     changeAt,
     stateAt,
@@ -51,6 +51,21 @@
     t,
   }: Props = $props();
 
+  /** The last values seen; plain on purpose, so keeping them never triggers anything. */
+  let held: { readonly key: string; readonly cells: readonly CellValue[] } | undefined;
+
+  /**
+   * After an edit the rows are read again; until they arrive the fields keep showing what
+   * they had, or they would vanish together with the focus and the unsent text.
+   */
+  const cells = $derived.by(() => {
+    if (fetched !== undefined) {
+      held = { key: rowKey, cells: fetched };
+      return fetched;
+    }
+    return held?.key === rowKey ? held.cells : undefined;
+  });
+
   /** What the user has typed per column and not yet sent. */
   let drafts = $state<Record<number, string>>({});
   let errors = $state<Record<number, string | undefined>>({});
@@ -60,9 +75,12 @@
     errors = {};
   }
 
+  // A derived compares: the page passes the key anew with every state, mostly unchanged.
+  const shownKey = $derived(rowKey);
+
   // Reading only the key (never the drafts) keeps this out of a write loop.
   $effect(() => {
-    reset(rowKey);
+    reset(shownKey);
   });
 
   const rowState = $derived(row === undefined ? undefined : stateAt(row));

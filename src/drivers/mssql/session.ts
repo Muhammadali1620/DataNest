@@ -1,3 +1,4 @@
+import { mayStopEarly } from '../common/row-limit';
 import { Connection, type ConnectionConfiguration, Request, TYPES } from 'tedious';
 import { AsyncQueue } from '../../core/async-queue';
 import { DbError } from '../../core/errors';
@@ -347,7 +348,9 @@ class MssqlSession implements Session {
           if (!limitHit) {
             limitHit = true;
             // Stop the server from producing rows nobody will see.
-            void this.cancel(token);
+            if (mayStopEarly(sql, 'mssql')) {
+              void this.cancel(token);
+            }
           }
           return;
         }

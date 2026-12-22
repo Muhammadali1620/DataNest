@@ -15,6 +15,7 @@ import type { ResultSaver } from '../../services/result-saver';
 import type { TableChange } from '../../services/table-view';
 import type { ResultStore } from '../../services/result-store';
 import { retainedBytes } from '../../shared/binary-bytes';
+import { wireValue } from '../../shared/cell-value';
 import { homedir } from 'node:os';
 import { errorMessage } from '../../core/errors';
 import {
@@ -234,7 +235,7 @@ export class ResultsPanel implements vscode.Disposable {
       return {
         resultId,
         offset: window.offset,
-        rows: window.rows.map((row) => [...row]),
+        rows: window.rows.map((row) => row.map(wireValue)),
         rowCount: window.rowCount,
         changes: window.changes,
         states: window.states,

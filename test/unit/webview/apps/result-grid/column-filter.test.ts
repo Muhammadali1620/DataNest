@@ -1,9 +1,12 @@
+import { MAX_FILTER_VALUE_LENGTH } from '../../../../../src/shared/table-filter';
 import { describe, expect, it } from 'vitest';
 import type { CellValue } from '../../../../../src/shared/cell-value';
 import type { TableFilter } from '../../../../../src/shared/table-filter';
 import {
   conditionOn,
+  conditionFor,
   distinctValues,
+  listedValue,
   filteredColumnNames,
   MAX_DISTINCT_VALUES,
   withColumnCondition,
@@ -35,9 +38,25 @@ describe('distinctValues', () => {
     expect(distinctValues(rows, 0, 4).more).toBe(false);
   });
 
-  it('cuts a very long value so the list stays readable', () => {
-    const [value] = distinctValues([['x'.repeat(500)]], 0).values;
-    expect(value?.length).toBe(120);
+  it('keeps long values whole, so two with the same start stay two', () => {
+    const start = 'x'.repeat(500);
+    expect(distinctValues([[`${start}a`], [`${start}b`]], 0).values).toEqual([
+      `${start}a`,
+      `${start}b`,
+    ]);
+  });
+
+  it('shows a long value shortened and filters by the whole of it (V17.4)', () => {
+    const value = 'x'.repeat(500);
+    expect(listedValue(value)).toBe(`${'x'.repeat(120)}…`);
+    expect(listedValue('short')).toBe('short');
+    expect(conditionFor(value)).toEqual({ operator: 'eq', value });
+  });
+
+  it('filters by the start when a filter cannot hold the value', () => {
+    const [value = ''] = distinctValues([['x'.repeat(MAX_FILTER_VALUE_LENGTH + 5)]], 0).values;
+    expect(value.length).toBe(MAX_FILTER_VALUE_LENGTH);
+    expect(conditionFor(value).operator).toBe('startsWith');
   });
 
   it('has a limit that fits a popover', () => {

@@ -60,6 +60,8 @@
     onCopy: (selection: SelectionInfo) => void;
     /** Changes whenever a different result is shown; the selection then starts over. */
     resetKey: string;
+    /** Changes when the same rows come in another order: ticks name rows by their number. */
+    rowsKey?: string | undefined;
     /** How the result is ordered, so the header can show it. */
     sort?: { column: number; direction: 'asc' | 'desc' } | undefined;
     /** Called when a header is clicked; the host does the ordering. */
@@ -141,6 +143,7 @@
     onResize,
     onCopy,
     resetKey,
+    rowsKey,
     sort,
     onSort,
     revealRow,
@@ -386,6 +389,8 @@
     readonly column: number;
     readonly control: EditorControl;
     text: string;
+    /** The user typed or chose something; an untouched field has nothing to save. */
+    touched: boolean;
     error: string | undefined;
   }
 
@@ -473,9 +478,12 @@
     ticks = NO_TICKS;
   }
 
+  // A derived compares: the page passes its keys anew with every state, mostly unchanged.
+  const ticksKey = $derived(`${resetKey}|${rowsKey ?? ''}`);
+
   // Reading only the key keeps this out of a write loop, like the selection's reset.
   $effect(() => {
-    clearTicks(resetKey);
+    clearTicks(ticksKey);
   });
 
   function rowAction(action: RowAction): void {
@@ -675,11 +683,20 @@
       return;
     }
     actionError = undefined;
+    const value = cells[column] ?? null;
+    const control = controlFor(info);
+    const text = initialText(value);
+    if (control.type === 'input' && /[\r\n]/u.test(text) && onOpenDialog !== undefined) {
+      // A one-line field drops line breaks; such a value is edited in its dialog.
+      onOpenDialog(row, column);
+      return;
+    }
     editing = {
       row,
       column,
-      control: controlFor(info),
-      text: initialText(cells[column] ?? null),
+      control,
+      text,
+      touched: false,
       error: undefined,
     };
   }
@@ -692,6 +709,11 @@
   async function commitEdit(): Promise<void> {
     const current = editing;
     if (current === undefined) {
+      return;
+    }
+    if (!current.touched) {
+      // Enter in an untouched field changes nothing: NULL must not become an empty text.
+      cancelEdit();
       return;
     }
     const problem = await onEdit(current.row, current.column, { kind: 'text', text: current.text });
@@ -1447,6 +1469,7 @@
         bind:value={editor.text}
         onkeydown={onEditorKey}
         onchange={() => {
+          editor.touched = true;
           void commitEdit();
         }}
         onblur={cancelEdit}
@@ -1465,6 +1488,9 @@
         placeholder={editor.control.placeholder}
         use:focusOnMount
         bind:value={editor.text}
+        oninput={() => {
+          editor.touched = true;
+        }}
         onkeydown={onEditorKey}
         onblur={cancelEdit}
         aria-invalid={editor.error !== undefined}

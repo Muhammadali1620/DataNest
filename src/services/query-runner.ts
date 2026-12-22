@@ -5,6 +5,7 @@ import { type Disposable, toDisposable } from '../core/disposable';
 import { DbError, errorMessage, toDbError } from '../core/errors';
 import type { Logger } from '../core/logging/logger';
 import type { SqlStatement } from '../core/sql/split';
+import { isReadOnlyStatement } from '../core/sql/read-only';
 import { syntaxOf } from '../core/sql/tokenizer';
 import { guessErrorPosition } from '../core/sql/error-position';
 import type { ResultEdit } from '../core/model/editability';
@@ -216,6 +217,7 @@ export class QueryRunner {
         syntax: syntaxOf(driver.id),
         schemas: driver.capabilities.schemas,
         driver: driver.id,
+        database: request.target.database,
         logger: this.logger,
         readOnly: this.deps.manager.isReadOnly(request.target.connectionId),
       },
@@ -293,10 +295,11 @@ export class QueryRunner {
           void this.cancel(request.documentUri);
         }, timeoutMs);
       }
+      // One row more than is kept is asked for: that is how a cut result is told from a whole one.
       // A batch or procedure may return several sets of rows; the first is shown, and
       // the others are not mixed into it under its column names.
       let sets = 0;
-      for await (const event of session.execute(statement.text, { rowLimit })) {
+      for await (const event of session.execute(statement.text, { rowLimit: rowLimit + 1 })) {
         switch (event.kind) {
           case 'columns':
             sets += 1;
@@ -327,6 +330,7 @@ export class QueryRunner {
         columns.length === 0
           ? undefined
           : await this.editabilityOf(request, session, statement.text, columns);
+      const driver = await this.deps.manager.driverOf(request.target.connectionId);
       this.remember(request, statement.text, {
         durationMs: Date.now() - started,
         ...(columns.length > 0 ? { rows: rows.length } : {}),
@@ -344,6 +348,9 @@ export class QueryRunner {
           ...(affectedRows === undefined ? {} : { affectedRows }),
           durationMs: Date.now() - started,
           ...(edit === undefined ? {} : { edit }),
+          ...(isReadOnlyStatement(statement.text, syntaxOf(driver.id))
+            ? {}
+            : { changesData: true }),
         },
         placement,
       );

@@ -201,6 +201,8 @@ describe('parseCellInput', () => {
         '12:30',
         '12:30:45',
         '12:30:45.123456',
+        // SQL Server's time(7).
+        '12:30:45.1234567',
         '12:30:45+02',
         '12:30:45-05:30',
         '838:59:59',
@@ -211,10 +213,33 @@ describe('parseCellInput', () => {
     });
 
     it('rejects bad minutes, seconds and shapes', () => {
-      for (const input of ['12:60', '12:30:61', '1230', 'noon', '', '12:30:45.1234567']) {
+      for (const input of ['12:60', '12:30:61', '1230', 'noon', '', '12:30:45.1234567890']) {
         expect(parseCellInput('time', input)).toEqual(bad('invalid-time'));
       }
     });
+  });
+
+  it('takes the infinite dates of PostgreSQL (V17.4)', () => {
+    for (const kind of ['date', 'datetime'] as const) {
+      expect(parseCellInput(kind, ' Infinity ')).toEqual(
+        ok({ kind: 'datetime', text: 'infinity' }),
+      );
+      expect(parseCellInput(kind, '-infinity')).toEqual(
+        ok({ kind: 'datetime', text: '-infinity' }),
+      );
+      expect(parseCellInput(kind, 'infinite').ok).toBe(false);
+    }
+  });
+
+  it('edits a PostgreSQL array as text, whatever it holds (V17.4)', () => {
+    for (const type of [
+      'integer[]',
+      'timestamp without time zone[]',
+      'numeric(10,2)[]',
+      'bytea[]',
+    ]) {
+      expect(inputKindOf(type)).toBe('text');
+    }
   });
 
   describe('datetime', () => {

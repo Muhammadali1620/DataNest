@@ -37,10 +37,20 @@ function describe(index: IndexInfo): string {
   return `${kind === '' ? '' : `${kind} `}(${index.columns.join(', ')})${where}`;
 }
 
-/** SQLite keeps CHECKs and table options in the CREATE text; a rebuild writes them back. */
-function sqliteExtras(structure: TableStructure): Pick<TableBackground, 'checks' | 'tableOptions'> {
+/** SQLite keeps CHECKs, table options and the like in the CREATE text; a rebuild writes them back. */
+function sqliteExtras(
+  structure: TableStructure,
+): Pick<TableBackground, 'checks' | 'tableOptions' | 'primaryKeyOrder' | 'deferredKeys'> {
   const options = structure.tableOptions ?? '';
+  const inTable = structure.columns
+    .map((column) => column.name)
+    .filter((name) => structure.primaryKey.includes(name));
+  const deferred = structure.foreignKeys.filter((key) => key.deferred === true);
   return {
+    ...(structure.primaryKey.some((name, at) => name !== inTable[at])
+      ? { primaryKeyOrder: [...structure.primaryKey] }
+      : {}),
+    ...(deferred.length === 0 ? {} : { deferredKeys: deferred.map((key) => key.name) }),
     ...((structure.checks ?? []).length === 0
       ? {}
       : {

@@ -139,8 +139,13 @@ describe('sqlite alterTable by rebuild', () => {
       'CREATE TRIGGER t AFTER INSERT ON orders BEGIN SELECT "remark"; END',
       'ALTER TABLE "orders" RENAME TO "purchases"',
       'COMMIT',
+      'PRAGMA foreign_keys = ON',
     ]);
-    expect(plan.recovery).toEqual(['ROLLBACK', 'PRAGMA legacy_alter_table = OFF']);
+    expect(plan.recovery).toEqual([
+      'ROLLBACK',
+      'PRAGMA legacy_alter_table = OFF',
+      'PRAGMA foreign_keys = ON',
+    ]);
   });
 
   it('refuses to rebuild a table with computed columns', () => {

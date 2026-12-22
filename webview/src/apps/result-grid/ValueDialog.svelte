@@ -79,13 +79,19 @@
     }
   }
 
+  /** A text area turns CRLF into LF as soon as it is typed in; the value keeps the ends it had. */
+  function lineEnds(edited: string): string {
+    const windows = original.includes('\r\n') && !/(^|[^\r])\n/u.test(original);
+    return windows ? edited.replace(/\r?\n/gu, '\r\n') : edited;
+  }
+
   async function save(): Promise<void> {
     if (!editable || saving || jsonProblem) {
       return;
     }
     saving = true;
     // JSON goes to the server compact, as the user would type it; text goes as it is.
-    const reason = await onSave(mode === 'json' ? (minifyJson(text) ?? text) : text);
+    const reason = await onSave(mode === 'json' ? (minifyJson(text) ?? text) : lineEnds(text));
     saving = false;
     if (reason === undefined) {
       onClose();

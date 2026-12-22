@@ -2,6 +2,7 @@
 // and how what the user typed becomes a value to send. Kept apart from the components
 // so they are tested directly.
 
+import { formatJson } from '../result-grid/json-view';
 import { hexBytes, type RedisValue } from '../../../../src/shared/redis-value';
 
 /** `2d 03:04:05`, `03:04:05`, `00:00:07`: the time left, to the second. */
@@ -38,12 +39,8 @@ export function prettyJson(text: string): string | undefined {
   if (!trimmed.startsWith('{') && !trimmed.startsWith('[')) {
     return undefined;
   }
-  try {
-    return JSON.stringify(JSON.parse(trimmed) as unknown, null, 2);
-  } catch {
-    // Not JSON after all: the text stays as it is.
-    return undefined;
-  }
+  // By tokens, not through JSON.parse: that would round 12345678901234567890.
+  return formatJson(trimmed);
 }
 
 const ENCODER = new TextEncoder();

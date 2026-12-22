@@ -39,7 +39,10 @@ export class MetadataCache {
   wrap(connectionId: string, reader: MetadataReader): MetadataReader {
     const stats = reader.tableStats?.bind(reader);
     const choices = reader.tableOptionChoices?.bind(reader);
+    const current = reader.currentScope?.bind(reader);
     return {
+      // Where the session stands is asked every time: any statement may move it.
+      ...(current === undefined ? {} : { currentScope: current }),
       ...(choices === undefined
         ? {}
         : {

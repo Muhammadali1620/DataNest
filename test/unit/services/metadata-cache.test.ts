@@ -16,6 +16,18 @@ describe('MetadataCache', () => {
     cache = new MetadataCache({ logger: new RecordingLogger() });
   });
 
+  it('never caches where the session stands: USE may move it any time (V17.4)', async () => {
+    const cache = new MetadataCache({ logger: new RecordingLogger() });
+    const inner = new FakeMetadata();
+    expect(cache.wrap('c1', inner).currentScope === undefined).toBe(true);
+    let database = 'shop';
+    inner.currentScope = () => Promise.resolve({ database });
+    const wrapped = cache.wrap('c1', inner);
+    expect(await wrapped.currentScope?.({ name: 't' })).toEqual({ database: 'shop' });
+    database = 'archive';
+    expect(await wrapped.currentScope?.({ name: 't' })).toEqual({ database: 'archive' });
+  });
+
   describe('caching', () => {
     it('asks the server once and answers the rest from memory', async () => {
       const inner = reader();

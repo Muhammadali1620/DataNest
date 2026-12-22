@@ -1,3 +1,4 @@
+import { mayStopEarly } from '../common/row-limit';
 import { connect } from 'node:net';
 import { checkServerIdentity, type TLSSocket } from 'node:tls';
 import * as mysql from 'mysql2';
@@ -75,6 +76,10 @@ export function connectionOptions(
     user: config.user,
     password: config.password,
     database: config.database,
+    // MySQL 8 without TLS sends the password sealed with a key the server gives out first.
+    // mysql2 3.27 refuses that unless told otherwise, and an ordinary local server could not
+    // be opened; whoever does not trust the network turns TLS on (D180).
+    allowPublicKeyRetrieval: true,
     connectTimeout: (config.options?.connectTimeout ?? DEFAULT_CONNECT_TIMEOUT_SECONDS) * 1000,
     // Set at the handshake: mysql2 encodes the query text in this character set too,
     // which a later SET NAMES would not change.
@@ -275,7 +280,9 @@ class MysqlSession implements Session {
         if (!limitHit) {
           limitHit = true;
           // Stop the server from producing rows nobody will see.
-          void this.cancel(token);
+          if (mayStopEarly(sql, 'mysql')) {
+            void this.cancel(token);
+          }
         }
         return;
       }

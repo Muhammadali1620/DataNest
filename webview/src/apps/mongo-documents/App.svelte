@@ -63,13 +63,17 @@
   onMount(() => {
     let first = true;
     const subscription = rpc.on('state', (next) => {
+      // Ticks name rows by their number: they stay only where the same document still is.
+      const before = page?.rows;
+      selected = selected.filter(
+        (row) => before?.[row]?.id !== undefined && before[row].id === next.rows[row]?.id,
+      );
       page = next;
       // The boxes start from what the host runs; after that they are the user's.
       if (first) {
         query = { ...next.query };
         first = false;
       }
-      selected = selected.filter((row) => row < next.rows.length);
     });
     rpc.emit('ready', {});
     return () => {

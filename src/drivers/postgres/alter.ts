@@ -9,6 +9,9 @@ import { type AlterPlan, EMPTY_PLAN } from '../driver';
 import { columnList, columnSql, createIndexSql, foreignKeySql } from '../common/design-sql';
 import { quoteIdentifier, quoteString, quoteTable } from './quote';
 
+/** Types that have a collation. */
+const TEXT_TYPE = /^(text|varchar|character|char|bpchar|citext)\b/iu;
+
 export function postgresAlterTable(
   table: TableRef,
   before: TableDesign,
@@ -61,7 +64,10 @@ export function postgresAlterTable(
     if (change.type) {
       // USING makes the server convert values instead of refusing a text → number change.
       const type = composeType(next.type, next.length);
-      statements.push(alter(`ALTER COLUMN ${name} TYPE ${type} USING ${name}::${type}`));
+      // Without its collation the column would go back to the one of the new type.
+      const own = background.columnAttributes?.get(old.original ?? old.name)?.collation;
+      const collate = own !== undefined && TEXT_TYPE.test(type) ? ` COLLATE ${own}` : '';
+      statements.push(alter(`ALTER COLUMN ${name} TYPE ${type}${collate} USING ${name}::${type}`));
     }
     if (retype) {
       if (next.defaultValue.trim() !== '') {

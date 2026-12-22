@@ -56,6 +56,14 @@ const FK_ROWS = [
 ];
 
 describe('TYPE_TEXT', () => {
+  it('tells the schema a bare name means (V17.4)', async () => {
+    const { reader, asked } = byPhrase({ CURRENT_SCHEMA: [['SHOP']] });
+    expect(await reader.currentScope({ name: 'ORDERS' })).toEqual({ schema: 'SHOP' });
+    expect(await reader.currentScope(customers)).toEqual({});
+    expect(asked).toHaveLength(1);
+    expect(await byPhrase({}).reader.currentScope({ name: 'ORDERS' })).toEqual({});
+  });
+
   it('spells character, number, float and raw types the way DDL writes them', () => {
     expect(TYPE_TEXT).toContain("THEN ' CHAR' ELSE ' BYTE' END");
     expect(TYPE_TEXT).toContain("WHEN c.data_type = 'NUMBER' AND c.data_scale = 0 THEN 'INTEGER'");

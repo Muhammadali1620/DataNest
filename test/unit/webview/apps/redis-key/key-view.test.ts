@@ -42,6 +42,7 @@ describe('formatTtl / formatBytes / parseTtlSeconds', () => {
 describe('value modes', () => {
   it('pretty prints JSON objects and arrays only', () => {
     expect(prettyJson('{"a":[1,2]}')).toBe('{\n  "a": [\n    1,\n    2\n  ]\n}');
+    expect(prettyJson('{"id":12345678901234567890}')).toBe('{\n  "id": 12345678901234567890\n}');
     expect(prettyJson('42')).toBeUndefined();
     expect(prettyJson('{broken')).toBeUndefined();
   });

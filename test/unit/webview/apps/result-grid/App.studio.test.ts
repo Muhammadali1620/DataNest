@@ -265,6 +265,51 @@ describe('row check boxes', () => {
     });
   });
 
+  it('go away when the rows come in another order, or Delete would hit others (V17.4)', async () => {
+    const { host } = await open();
+    await fireEvent.click(tickBox(0));
+    expect((await screen.findByTestId('tick-count')).textContent).toBe('1 ticked');
+    host.emit('state', {
+      tabs: [{ ...EDITABLE, sort: { column: 0, direction: 'desc' } }],
+      activeId: 'result-1',
+      running: false,
+    });
+    await waitFor(() => {
+      expect(screen.queryByTestId('tick-count')).toBeNull();
+    });
+  });
+
+  it('stay while a value is edited', async () => {
+    const { host } = await open();
+    await fireEvent.click(tickBox(0));
+    await screen.findByTestId('tick-count');
+    host.emit('state', {
+      tabs: [{ ...EDITABLE, changedCells: 1, revision: 1 }],
+      activeId: 'result-1',
+      running: false,
+    });
+    await flush();
+    expect(screen.getByTestId('tick-count').textContent).toBe('1 ticked');
+  });
+
+  it('go away after a save, which reads the rows again', async () => {
+    const { host, saves } = await open();
+    host.emit('state', {
+      tabs: [{ ...EDITABLE, changedCells: 1, revision: 1 }],
+      activeId: 'result-1',
+      running: false,
+    });
+    await fireEvent.click(tickBox(0));
+    await screen.findByTestId('tick-count');
+    await fireEvent.keyDown(screen.getByTestId('grid'), { key: 's', ctrlKey: true });
+    await waitFor(() => {
+      expect(saves).toHaveBeenCalledTimes(1);
+    });
+    await waitFor(() => {
+      expect(screen.queryByTestId('tick-count')).toBeNull();
+    });
+  });
+
   it('can be turned off in the view settings', async () => {
     await open();
     await fireEvent.click(screen.getByTestId('view-toggle'));
@@ -562,6 +607,46 @@ describe('auto refresh', () => {
     await chooseFromMenu('auto-refresh', 'Off');
     await vi.advanceTimersByTimeAsync(5000);
     expect(pageTo).toHaveBeenCalledTimes(1);
+  });
+
+  it('never runs a statement that may change data again (V17.4)', async () => {
+    const { page: _page, ...query } = EDITABLE;
+    const { runSql } = await open({
+      ...query,
+      statement: 'INSERT INTO t VALUES (1) RETURNING *',
+      changesData: true,
+    });
+    expect(screen.getByTestId<HTMLButtonElement>('refresh').disabled).toBe(true);
+    expect(screen.getByTestId('refresh').getAttribute('title')).toContain('may change data');
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    await chooseFromMenu('auto-refresh', 'Every 1 s');
+    await vi.advanceTimersByTimeAsync(3000);
+    await flush();
+    expect(runSql).not.toHaveBeenCalled();
+  });
+
+  it('waits while a value is being typed (V17.4)', async () => {
+    const { pageTo } = await open();
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    await chooseFromMenu('auto-refresh', 'Every 1 s');
+    await vi.waitFor(() => {
+      expect(pageTo).toHaveBeenCalledTimes(1);
+    });
+    await fireEvent.dblClick(cell(0, 0));
+    const input = await vi.waitFor(() => {
+      const found = document.querySelector('input.editor');
+      if (found === null) {
+        throw new Error('no editor');
+      }
+      return found;
+    });
+    await vi.advanceTimersByTimeAsync(3100);
+    expect(pageTo).toHaveBeenCalledTimes(1);
+    await fireEvent.keyDown(input, { key: 'Escape' });
+    await vi.advanceTimersByTimeAsync(1100);
+    await vi.waitFor(() => {
+      expect(pageTo.mock.calls.length).toBeGreaterThan(1);
+    });
   });
 
   it('runs the statement again for a query result', async () => {
@@ -864,6 +949,22 @@ describe('inserting a row with a form', () => {
     expect(screen.getByTestId('insert-dialog')).toBeTruthy();
   });
 
+  it('takes the row of a failed try back before trying again (V17.4)', async () => {
+    const { rowActions, saves } = await openForm();
+    saves.mockReturnValueOnce({ ok: false, message: 'duplicate key' } as never);
+    await fireEvent.click(screen.getByTestId('insert-run'));
+    expect((await screen.findByTestId('insert-problem')).textContent).toContain('duplicate key');
+    await fireEvent.click(screen.getByTestId('insert-run'));
+    await waitFor(() => {
+      expect(saves).toHaveBeenCalledTimes(2);
+    });
+    expect(rowActions.mock.calls.map(([call]) => call)).toEqual([
+      { resultId: 'result-1', action: 'add', rows: [] },
+      { resultId: 'result-1', action: 'revert', rows: [3] },
+      { resultId: 'result-1', action: 'add', rows: [] },
+    ]);
+  });
+
   it('says so when the row cannot be added', async () => {
     const { rowActions, saves } = await openForm();
     rowActions.mockReturnValueOnce({ ok: false } as never);
@@ -1043,6 +1144,14 @@ describe('more ways to look', () => {
     await waitFor(() => {
       expect(screen.queryByTestId('result-layout')).toBeNull();
     });
+  });
+
+  it('reverses a result with two columns of one name (V17.4)', async () => {
+    await open({ ...EDITABLE, columns: [{ name: 'id' }, { name: 'id' }, { name: 'note' }] });
+    await chooseView('Reversed');
+    const table = await screen.findByTestId('layout-transposed');
+    const names = Array.from(table.querySelectorAll('tbody th')).map((item) => item.textContent);
+    expect(names).toEqual(['id', 'id', 'note']);
   });
 
   it('draws only vertical lines, and code font, when asked', async () => {

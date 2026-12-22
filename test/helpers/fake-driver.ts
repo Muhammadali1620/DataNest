@@ -125,6 +125,8 @@ export class FakeMetadata implements MetadataReader {
   /** Set by a test to give the fake server statistics (V10.2.3); absent like SQLite's. */
   tableStats?: (scope: ObjectScope) => Promise<TableStats[]>;
   tableOptionChoices?: () => Promise<TableOptionChoices>;
+  /** Set by a test to tell where the session stands (V17.4). */
+  currentScope?: (table: TableRef) => Promise<ObjectScope>;
 
   listDatabases(): Promise<string[]> {
     return this.answer('listDatabases', this.databases);

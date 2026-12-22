@@ -2045,5 +2045,6 @@
   "Change the settings of the virtual host \"{0}\"?": "Изменить настройки виртуального хоста «{0}»?",
   "A tag is one word, without commas or spaces": "Метка — одно слово, без запятых и пробелов",
   "The default queue type is classic, quorum or stream": "Тип очереди по умолчанию — classic, quorum или stream",
-  "The folder {0} is not empty": "Папка {0} не пуста"
+  "The folder {0} is not empty": "Папка {0} не пуста",
+  "This editor has switched to another database or schema since the rows were read (USE, SET search_path), where the table name means another table. Nothing was saved. Switch back or run the query again.": "Этот редактор после чтения строк переключился на другую базу или схему (USE, SET search_path), и имя таблицы там означает другую таблицу. Ничего не сохранено. Вернитесь обратно или выполните запрос ещё раз."
 }

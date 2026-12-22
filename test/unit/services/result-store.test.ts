@@ -121,6 +121,17 @@ describe('ResultStore', () => {
       expect(store.forDocument('untitled:None.sql')).toEqual([]);
     });
 
+    it('keeps a result with unsaved edits past the limit (V17.4)', () => {
+      const store = new ResultStore();
+      const edited = store.add(result({ rows: [[1]] }));
+      store.setChange(edited.id, 0, 0, { kind: 'value', value: 2 });
+      for (let index = 0; index < MAX_RESULTS_PER_DOCUMENT + 3; index += 1) {
+        store.add(result());
+      }
+      expect(store.get(edited.id)?.changedCells).toBe(1);
+      expect(store.forDocument(DOC)).toHaveLength(MAX_RESULTS_PER_DOCUMENT);
+    });
+
     it('drops the oldest results beyond the per-document limit', () => {
       const store = new ResultStore();
       const ids: string[] = [];

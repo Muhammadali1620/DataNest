@@ -27,6 +27,18 @@ describe('MssqlMetadata', () => {
     expect(asked[0]?.sql).toContain('schema_id < 16384');
   });
 
+  it('tells the database and the schema a bare name leads to (V17.4)', async () => {
+    const { reader, asked } = metadata({ 'DB_NAME()': [['shop', 'sales']] });
+    expect(await reader.currentScope({ name: 'orders' })).toEqual({
+      database: 'shop',
+      schema: 'sales',
+    });
+    expect(asked[0]?.params).toEqual(['orders']);
+    // A written schema stays; USE still moves the session.
+    expect(await reader.currentScope(products)).toEqual({ database: 'shop' });
+    expect(await metadata({}).reader.currentScope({ name: 'orders' })).toEqual({});
+  });
+
   it('lists tables and views of a schema, dbo by default', async () => {
     const { reader, asked } = metadata({
       "type IN ('U', 'V')": [

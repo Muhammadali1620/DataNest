@@ -78,6 +78,14 @@ describe('QueryRunner', () => {
     };
   }
 
+  it('says which results came from a statement that may change data (V17.4)', async () => {
+    const marks: (boolean | undefined)[] = [];
+    for (const sql of ['SELECT 1', 'INSERT INTO t VALUES (1) RETURNING id', 'CALL refill()']) {
+      marks.push((await runner.run(request(sql))).results[0]?.changesData);
+    }
+    expect(marks).toEqual([undefined, true, true]);
+  });
+
   describe('editability', () => {
     it('marks a select of a keyed table editable', async () => {
       const driver = drivers.driver('mysql');

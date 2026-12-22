@@ -18,6 +18,25 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), ver
 - MySQL and MariaDB: an index with a prefix length or a descending part is kept as it is instead of losing them when it was renamed.
 - Duplicate Table on MySQL and MariaDB keeps computed columns, collations, the engine and the row format, and the report names the indexes that were left out.
 - The table designer opens tables with very long enums, defaults or comments.
+- Saving edited rows after `USE` or `SET search_path` no longer writes into a table of the same name in the other database or schema: nothing is saved, and the message says why. After the switch, a query is edited in the table it really read. In SQL Server, a table of another database (`other.dbo.t`) is no longer edited as one of the current database.
+- A row limit no longer undoes what a statement wrote: `INSERT … RETURNING` with more rows than the limit was rolled back in PostgreSQL and MariaDB while the page reported success. In PostgreSQL a cut query no longer breaks the transaction you have open.
+- A result cut at the row limit says so again.
+- Read-only connections and the production warning see T-SQL statements written one after another without a semicolon (`SELECT 1 DROP TABLE t`). `SELECT REPLACE(…)` is no longer taken for a change.
+- Refresh and Auto refresh leave statements that may change data alone; an `INSERT … RETURNING` used to run again every few seconds. Auto refresh also waits while you type a value.
+- Ticked rows are cleared when the rows are sorted or saved, and in MongoDB when the page changes: Delete could hit other rows.
+- Inserting a row with the form: trying again after an error no longer inserts the row twice.
+- The cell editor keeps line breaks (such a value opens in its dialog), and Enter in an untouched `NULL` cell no longer turns it into an empty text.
+- Edits made while a save is running are refused instead of being lost, and a result with unsaved edits is no longer dropped when many results pile up.
+- The record form keeps the focus and what is typed after each edit.
+- Ctrl+C copies every selected row, up to 100,000, instead of silently stopping at 2,000.
+- Results with very long statements, long enums, `NaN` and infinity, or texts over a million characters are shown. The Reversed layout works with two columns of one name.
+- The column filter finds long values by the whole of them. PostgreSQL arrays, infinite dates and SQL Server's `time(7)` can be edited. Redis JSON values keep big numbers as they are.
+- SQLite: a change that rebuilds the table keeps collations, descending indexes, the order of the primary key, deferred foreign keys, defaults that are expressions and the `AUTOINCREMENT` counter, and switches foreign keys back on. The inner tables of a full-text table are not listed.
+- PostgreSQL and SQL Server: changing the type of a text column keeps its collation. PostgreSQL: keys and indexes on names that need quotes (`"Id"`) are recognised, and array types with a length are written correctly.
+
+### Security
+
+- `mysql2`, `tedious`, `mongodb` and other libraries are updated to versions without known high-severity vulnerabilities.
 
 ## [2.3.0] - 2026-12-04
 

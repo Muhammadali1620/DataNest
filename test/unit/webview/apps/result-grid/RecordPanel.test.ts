@@ -81,6 +81,20 @@ function inside<T extends HTMLElement>(name: string, selector: string, kind: new
 }
 
 describe('RecordPanel', () => {
+  it('keeps the fields and what is typed while the rows are read again (V17.4)', async () => {
+    const { rerender } = panel();
+    const input = inside('name', 'textarea', HTMLTextAreaElement);
+    input.focus();
+    await fireEvent.input(input, { target: { value: 'half-typed' } });
+    await rerender({ cells: undefined });
+    expect(inside('name', 'textarea', HTMLTextAreaElement)).toBe(input);
+    expect(input.value).toBe('half-typed');
+    expect(document.activeElement).toBe(input);
+    // Another row that has not arrived yet must not show this one.
+    await rerender({ rowKey: 'k2', cells: undefined });
+    expect(screen.queryAllByTestId('record-field')).toEqual([]);
+  });
+
   it('asks to select a cell when no row is focused', () => {
     panel({ row: undefined });
     expect(screen.getByTestId('record-empty')).toBeTruthy();

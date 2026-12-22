@@ -4,10 +4,11 @@
 
 import { DbError } from '../../core/errors';
 import { unquote } from '../../core/sql/completion-context';
-import { isTrivia, syntaxOf, textOf, tokenize, type Token } from '../../core/sql/tokenizer';
+import { isTrivia, textOf, tokenize, type Token } from '../../core/sql/tokenizer';
 import type { CheckConstraint, TableRef, TableStructure } from '../../core/model/objects';
 import { msg } from '../../core/user-message';
 import type { AlterPlan } from '../driver';
+import { carrySequence, SQLITE_TEXT_SYNTAX, wrapsWhole } from './create-text';
 import { quoteIdentifier, quoteTable } from './quote';
 
 /** What a check without a name of its own is called on the page: its place in the text. */
@@ -39,11 +40,8 @@ interface Layout {
   readonly lastItemEnd: number;
 }
 
-// `[name]` quotes an identifier in SQLite too; the scanner of the dialect leaves it out.
-const SYNTAX = { ...syntaxOf('sqlite'), bracketIdentifiers: true };
-
 function lay(sql: string): Layout | undefined {
-  const tokens = tokenize(sql, SYNTAX).filter((token) => !isTrivia(token));
+  const tokens = tokenize(sql, SQLITE_TEXT_SYNTAX).filter((token) => !isTrivia(token));
   const words = (token: Token | undefined): string =>
     token?.kind === 'word' ? textOf(sql, token).toUpperCase() : '';
   const table = tokens.findIndex((token) => words(token) === 'TABLE');
@@ -237,23 +235,6 @@ export function withSqliteCheck(createSql: string, name: string, expression: str
   return `${createSql.slice(0, layout.lastItemEnd)},\n  ${item}${createSql.slice(layout.lastItemEnd)}`;
 }
 
-/** True when the first parenthesis closes at the very end: `(a)` yes, `(a) AND (b)` no. */
-function wrapsWhole(text: string): boolean {
-  if (!text.startsWith('(')) {
-    return false;
-  }
-  const tokens = tokenize(text, SYNTAX).filter((token) => !isTrivia(token));
-  let depth = 0;
-  for (const token of tokens) {
-    const char = token.kind === 'punctuation' ? textOf(text, token) : '';
-    depth += char === '(' ? 1 : char === ')' ? -1 : 0;
-    if (depth === 0) {
-      return token.end === text.length;
-    }
-  }
-  return false;
-}
-
 /**
  * The statements that give the table a new CREATE text: a copy under another name,
  * the rows copied over, the old table dropped and the copy renamed, then the indexes
@@ -295,12 +276,16 @@ export function sqliteRebuildWith(
       `INSERT INTO ${quoteTable({ ...scope, name: temporary })} (${names}) SELECT ${names} FROM ${target}`,
     );
   }
+  if (structure.columns.some((column) => column.autoIncrement)) {
+    statements.push(...carrySequence(table.name, temporary, table.database));
+  }
   statements.push(
     `DROP TABLE ${target}`,
     `ALTER TABLE ${quoteTable({ ...scope, name: temporary })} RENAME TO ${quoteIdentifier(table.name)}`,
     'PRAGMA legacy_alter_table = OFF',
     ...(structure.dependents ?? []).map((dependent) => dependent.sql),
     'COMMIT',
+    'PRAGMA foreign_keys = ON',
   );
   return {
     statements,

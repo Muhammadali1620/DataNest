@@ -50,6 +50,10 @@ describe('mysqlSsl', () => {
 });
 
 describe('connectionOptions', () => {
+  it('lets MySQL 8 hand out its key, or no login without TLS would work (V17.4)', () => {
+    expect(connectionOptions(config, undefined).allowPublicKeyRetrieval).toBe(true);
+  });
+
   it('connects straight to the host without TLS by default', () => {
     const options = connectionOptions(config, undefined);
     expect(options).toMatchObject({ host: 'db.example', port: 3306 });

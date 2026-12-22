@@ -8,7 +8,7 @@ import { enumOptions, type InputKind, inputKindOf } from '../../shared/cell-inpu
 import type { DriverId } from '../../shared/connection';
 import type { ReadOnlyReason } from '../../shared/read-only-reason';
 import type { SelectItem } from '../sql/select-source';
-import type { ColumnInfo, ForeignKey, TableKind, TableRef } from './objects';
+import type { ColumnInfo, ForeignKey, ObjectScope, TableKind, TableRef } from './objects';
 
 /** What the grid needs to edit one result column. */
 export interface EditableColumn {
@@ -41,6 +41,12 @@ export interface EditableResult {
    * unique, so a duplicated row copies them too.
    */
   readonly keyless?: true;
+  /**
+   * The table as the statement names it, and what the session added to that name when the
+   * rows were read (V17.4). After USE or SET search_path the same words mean another
+   * table, so a save checks that the session still stands where it did.
+   */
+  readonly place?: { readonly written: TableRef; readonly scope: ObjectScope };
   /** Foreign keys of the table, so a cell can lead to the row it points at (V2.13). */
   readonly foreignKeys?: readonly ForeignKey[];
 }

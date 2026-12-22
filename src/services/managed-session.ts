@@ -178,6 +178,7 @@ class ManagedMetadata implements MetadataReader {
   /** Present only when the driver keeps statistics, so callers can tell (V10.2.3). */
   readonly tableStats?: (scope: ObjectScope) => Promise<TableStats[]>;
   readonly tableOptionChoices?: () => Promise<TableOptionChoices>;
+  readonly currentScope?: (table: TableRef) => Promise<ObjectScope>;
 
   constructor(
     private readonly inner: MetadataReader,
@@ -190,6 +191,10 @@ class ManagedMetadata implements MetadataReader {
     const choices = inner.tableOptionChoices?.bind(inner);
     if (choices !== undefined) {
       this.tableOptionChoices = async () => await this.guard(() => choices());
+    }
+    const current = inner.currentScope?.bind(inner);
+    if (current !== undefined) {
+      this.currentScope = async (table) => await this.guard(() => current(table));
     }
   }
 

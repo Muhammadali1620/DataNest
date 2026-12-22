@@ -3,7 +3,12 @@
 
 import { linksOf } from '../../services/result-links';
 import type { ResultSummary } from '../../services/result-store';
-import { tabTitle, type ResultGridState, type ResultTab } from '../../shared/protocols/result-grid';
+import {
+  MAX_ERROR_CHARS,
+  tabTitle,
+  type ResultGridState,
+  type ResultTab,
+} from '../../shared/protocols/result-grid';
 
 /** The result tabs of one document. */
 export function buildState(
@@ -23,7 +28,10 @@ export function buildState(
     truncated: summary.truncated,
     ...(summary.affectedRows === undefined ? {} : { affectedRows: summary.affectedRows }),
     durationMs: summary.durationMs,
-    ...(summary.error === undefined ? {} : { error: summary.error }),
+    ...(summary.error === undefined
+      ? {}
+      : { error: { ...summary.error, message: summary.error.message.slice(0, MAX_ERROR_CHARS) } }),
+    ...(summary.changesData === true ? { changesData: true } : {}),
     ...(summary.restored === true ? { restored: true } : {}),
     ...(summary.sort === undefined ? {} : { sort: summary.sort }),
     ...(summary.page === undefined ? {} : { page: summary.page }),

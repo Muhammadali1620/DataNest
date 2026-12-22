@@ -132,11 +132,59 @@ describe('isReadOnlyStatement: T-SQL (V6.2)', () => {
     expect(isReadOnlyStatement("PRINT 'hi'", mssql)).toBe(true);
   });
 
+  it('sees a second statement that no semicolon announces (V17.4)', () => {
+    for (const sql of [
+      'SELECT 1 DROP TABLE t',
+      'SELECT 1\nTRUNCATE TABLE t',
+      'SELECT 1 EXEC restock 1',
+      "PRINT 'hi' DELETE FROM t",
+      'SET NOCOUNT ON UPDATE t SET a = 1',
+      'USE shop ALTER TABLE t ADD b INT',
+      'BEGIN TRAN INSERT INTO t VALUES (1)',
+      'COMMIT DROP TABLE t',
+      'SELECT 1 DISABLE TRIGGER trg ON t',
+    ]) {
+      expect(isReadOnlyStatement(sql, mssql), sql).toBe(false);
+    }
+  });
+
+  it('does not take a name, a string or a comment for one', () => {
+    for (const sql of [
+      'SELECT [drop], "exec" FROM t',
+      "SELECT 'DROP TABLE t' -- TRUNCATE TABLE t",
+      'SELECT dropped, created FROM t',
+      'SELECT * FROM a INNER MERGE JOIN b ON a.id = b.id',
+      'SELECT * FROM a JOIN b ON a.id = b.id OPTION (MERGE JOIN)',
+      "SELECT REPLACE(name, 'a', 'b') FROM t",
+    ]) {
+      expect(isReadOnlyStatement(sql, mssql), sql).toBe(true);
+    }
+  });
+
   it('counts writes T-SQL hides: SELECT INTO, EXEC, a declaring batch', () => {
     expect(isReadOnlyStatement('SELECT TOP (5) * FROM [dbo].[t]', mssql)).toBe(true);
     expect(isReadOnlyStatement('SELECT * INTO #copy FROM t', mssql)).toBe(false);
     expect(isReadOnlyStatement('EXEC restock 1, 2', mssql)).toBe(false);
     expect(isReadOnlyStatement('DECLARE @n INT; DELETE FROM t', mssql)).toBe(false);
+  });
+});
+
+describe('isReadOnlyStatement: functions named like verbs (V17.4)', () => {
+  it('reads with REPLACE() and INSERT(), and writes with the statements', () => {
+    const mysql = syntaxOf('mysql');
+    expect(isReadOnlyStatement("SELECT REPLACE(name, 'a', 'b') FROM t", mysql)).toBe(true);
+    expect(isReadOnlyStatement("SELECT INSERT('abc', 1, 1, 'x')", mysql)).toBe(true);
+    expect(
+      isReadOnlyStatement("WITH a AS (SELECT REPLACE (n, 'a', 'b') FROM t) SELECT * FROM a", mysql),
+    ).toBe(true);
+    expect(isReadOnlyStatement('REPLACE INTO t VALUES (1)', mysql)).toBe(false);
+    expect(
+      isReadOnlyStatement(
+        'WITH a AS (INSERT INTO t (id) VALUES (1) RETURNING id) SELECT * FROM a',
+        syntaxOf('postgres'),
+      ),
+    ).toBe(false);
+    expect(isReadOnlyStatement('WITH a AS (SELECT 1) MERGE INTO t USING a ON 1 = 1')).toBe(false);
   });
 });
 

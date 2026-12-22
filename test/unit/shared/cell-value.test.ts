@@ -6,7 +6,33 @@ import {
   MAX_COLUMNS,
   resultRowSchema,
   type CellValue,
+  wireValue,
 } from '../../../src/shared/cell-value';
+
+describe('wireValue (V17.4)', () => {
+  it('sends what JSON has no word for as text', () => {
+    for (const value of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+      const sent = wireValue(value);
+      expect(sent).toEqual({ kind: 'decimal', text: String(value) });
+      expect(() => cellValueSchema.parse(sent)).not.toThrow();
+    }
+  });
+
+  it('leaves every ordinary value alone', () => {
+    const values: CellValue[] = [null, 0, true, 'a', { kind: 'bigint', text: '1' }];
+    values.push({ kind: 'binary', size: 3, preview: '010203' });
+    for (const value of values) {
+      expect(wireValue(value)).toBe(value);
+    }
+  });
+
+  it('announces a text too long to send by its size', () => {
+    const long = 'x'.repeat(MAX_CELL_TEXT_LENGTH + 1);
+    const shown = { kind: 'binary', size: long.length, preview: '' };
+    expect(wireValue(long)).toEqual(shown);
+    expect(wireValue({ kind: 'json', text: long })).toEqual(shown);
+  });
+});
 
 describe('isTaggedValue', () => {
   it('is true only for the tagged objects', () => {

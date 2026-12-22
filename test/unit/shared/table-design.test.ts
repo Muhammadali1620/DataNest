@@ -50,6 +50,24 @@ describe('composeType', () => {
   });
 });
 
+describe('types of PostgreSQL arrays (V17.4)', () => {
+  it('keep their brackets behind the length', () => {
+    for (const [full, type, length] of [
+      ['character varying(10)[]', 'character varying[]', '10'],
+      ['numeric(10,2)[][]', 'numeric[][]', '10,2'],
+      ['timestamp(3) without time zone[]', 'timestamp without time zone[]', '3'],
+      ['integer[]', 'integer[]', ''],
+    ] as const) {
+      expect(splitType(full)).toEqual({ type, length });
+      expect(composeType(type, length)).toBe(full);
+    }
+    // Typed by hand with a space, which PostgreSQL reads as well.
+    expect(composeType('varchar []', '5')).toBe('varchar(5) []');
+    // A SQL Server type in brackets is not an array.
+    expect(composeType('[dbo].[Code]', '')).toBe('[dbo].[Code]');
+  });
+});
+
 describe('splitType', () => {
   it("keeps Oracle's intervals whole: their lengths sit in two places (V6.4)", () => {
     expect(splitType('INTERVAL YEAR(2) TO MONTH')).toEqual({

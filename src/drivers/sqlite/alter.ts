@@ -12,6 +12,7 @@ import { diffTables, isEmptyDiff, type TableDiff } from '../../shared/table-diff
 import { type AlterPlan, EMPTY_PLAN } from '../driver';
 import { columnSql, createIndexSql } from '../common/design-sql';
 import { isUnnamedSqliteCheck } from './checks';
+import { carrySequence } from './create-text';
 import { sqliteCreateTable } from './create-table';
 import { quoteIdentifier, quoteTable } from './quote';
 import { msg } from '../../core/user-message';
@@ -95,6 +96,26 @@ function carriedChecks(
     );
   }
   return { constraints, comments };
+}
+
+/** The collations of the existing columns, by the ids the design gives them. */
+function collationsById(
+  before: TableDesign,
+  background: TableBackground,
+): ReadonlyMap<string, string> {
+  return new Map(
+    before.columns.flatMap((column): [string, string][] => {
+      const collation = background.columnAttributes?.get(column.original ?? column.name)?.collation;
+      return collation === undefined ? [] : [[column.id, collation]];
+    }),
+  );
+}
+
+/** The columns of the primary key in the order of the key, which may not be the table's. */
+function keyOrderOf(before: TableDesign, background: TableBackground): readonly string[] {
+  return (background.primaryKeyOrder ?? []).flatMap((name) =>
+    before.columns.filter((column) => (column.original ?? column.name) === name).map((c) => c.id),
+  );
 }
 
 function needsRebuild(diff: TableDiff): boolean {
@@ -205,6 +226,9 @@ function rebuild(
     { ...after, name: temporary, indexes: [] },
     {
       constraints: carried.constraints,
+      collations: collationsById(before, background),
+      deferredKeys: background.deferredKeys ?? [],
+      keyOrder: keyOrderOf(before, background),
       comments: carried.comments,
       ...(background.tableOptions === undefined ? {} : { options: background.tableOptions }),
     },
@@ -228,6 +252,9 @@ function rebuild(
       `INSERT INTO ${quoteTable({ ...scope, name: temporary })} (${names}) SELECT ${names} FROM ${target}`,
     );
   }
+  if ([before, after].every((design) => design.columns.some((column) => column.autoIncrement))) {
+    statements.push(...carrySequence(old, temporary, table.database));
+  }
   statements.push(
     `DROP TABLE ${target}`,
     `ALTER TABLE ${quoteTable({ ...scope, name: temporary })} RENAME TO ${quoteIdentifier(old)}`,
@@ -248,10 +275,11 @@ function rebuild(
   if (diff.renamed) {
     statements.push(`ALTER TABLE ${target} RENAME TO ${quoteIdentifier(after.name.trim())}`);
   }
-  statements.push('COMMIT');
+  // The pragma does nothing inside a transaction, so it follows the COMMIT.
+  statements.push('COMMIT', 'PRAGMA foreign_keys = ON');
   return {
     statements,
     notes: ['rebuild'],
-    recovery: ['ROLLBACK', 'PRAGMA legacy_alter_table = OFF'],
+    recovery: ['ROLLBACK', 'PRAGMA legacy_alter_table = OFF', 'PRAGMA foreign_keys = ON'],
   };
 }

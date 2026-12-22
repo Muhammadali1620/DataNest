@@ -1055,6 +1055,7 @@ export const ru: Record<MessageKey, string> = {
   'grid.duplicateRows': 'Дублировать',
   'grid.deleteRows': 'Удалить',
   'grid.restoreRows': 'Вернуть',
+  'grid.editError.saving': 'Изменения сохраняются — подождите, пока сохранение закончится',
   'grid.editError.row-deleted': 'Строка помечена на удаление — сначала верните её',
   'grid.save': 'Сохранить изменений: {0}',
   'grid.saving': 'Сохранение…',
@@ -1671,6 +1672,8 @@ export const ru: Record<MessageKey, string> = {
   'grid.importHint': 'Загрузить строки из файла в эту таблицу',
   'grid.refresh': 'Обновить',
   'grid.refreshHint': 'Прочитать строки заново сейчас',
+  'grid.refreshChanges':
+    'Не обновляется: этот запрос может менять данные, а обновление выполнило бы его ещё раз',
   'grid.tools': 'Инструменты',
   'grid.toolsHint': 'Открыть страницу инструментов: хэши, кодирование, цвета, изображения, сеть',
   'grid.customPageSize': 'Свой размер…',

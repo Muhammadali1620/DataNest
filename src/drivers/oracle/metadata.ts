@@ -128,6 +128,16 @@ export class OracleMetadata implements MetadataReader {
     return rows.map((row) => text(row[0])).filter((name) => name !== '');
   }
 
+  /** ALTER SESSION SET CURRENT_SCHEMA changes whose tables a bare name means. */
+  async currentScope(table: TableRef): Promise<ObjectScope> {
+    if (table.schema !== undefined) {
+      return {};
+    }
+    const [row] = await this.read("SELECT SYS_CONTEXT('USERENV', 'CURRENT_SCHEMA') FROM dual");
+    const schema = optional(row?.[0]);
+    return schema === undefined ? {} : { schema };
+  }
+
   async listTables(written: ObjectScope): Promise<TableInfo[]> {
     const scope = await this.scoped(written);
     // Tables that hold a materialized view's rows belong to the view.

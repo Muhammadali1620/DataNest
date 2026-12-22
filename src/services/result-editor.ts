@@ -16,6 +16,8 @@ export type EditError =
   | 'not-editable'
   /** The row is gone: a newer run or page replaced the result. */
   | 'no-such-row'
+  /** The changes are being saved right now (V17.4). */
+  | 'saving'
   /** The row is marked for deletion; restore it before editing. */
   | 'row-deleted'
   /** The cell is computed or of a kind the grid cannot edit as text. */
@@ -73,6 +75,9 @@ export class ResultEditor {
     if (edit?.editable !== true) {
       return fail('not-editable');
     }
+    if (this.results.areEditsHeld(resultId)) {
+      return fail('saving');
+    }
     const inserted = this.results.isInsertedRow(resultId, row);
     // A new row has no server value to compare with: every typed value is a change.
     const original = inserted ? [] : this.results.rowAt(resultId, row);
@@ -124,6 +129,9 @@ export class ResultEditor {
     const edit = this.results.get(resultId)?.edit;
     if (edit?.editable !== true) {
       return { ok: false, error: 'not-editable' };
+    }
+    if (this.results.areEditsHeld(resultId)) {
+      return { ok: false, error: 'saving' };
     }
     const rows = box.bottom - box.top + 1;
     if (rows < 1 || box.columns.length === 0) {
@@ -186,6 +194,9 @@ export class ResultEditor {
     if (edit?.editable !== true) {
       return fail('not-editable');
     }
+    if (this.results.areEditsHeld(resultId)) {
+      return fail('saving');
+    }
     if (this.results.isDeletedRow(resultId, row)) {
       return fail('row-deleted');
     }
@@ -211,6 +222,9 @@ export class ResultEditor {
     const edit = this.results.get(resultId)?.edit;
     if (edit?.editable !== true) {
       return fail('not-editable');
+    }
+    if (this.results.areEditsHeld(resultId)) {
+      return fail('saving');
     }
     switch (action) {
       case 'add': {

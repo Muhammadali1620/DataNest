@@ -28,8 +28,13 @@ export async function readPgStructure(
   const rows = await read(
     `SELECT a.attname, format_type(a.atttypid, a.atttypmod), NOT a.attnotnull,
             pg_get_expr(d.adbin, d.adrelid), a.attidentity::text, ${generatedColumnSql(read.server)},
-            col_description(a.attrelid, a.attnum)
+            col_description(a.attrelid, a.attnum),
+            -- Only a collation of the column's own; quoted, ready for ALTER.
+            (SELECT quote_ident(cn.nspname) || '.' || quote_ident(co.collname)
+             FROM pg_collation co JOIN pg_namespace cn ON cn.oid = co.collnamespace
+             WHERE co.oid = a.attcollation AND a.attcollation <> ty.typcollation)
      FROM pg_attribute a
+     JOIN pg_type ty ON ty.oid = a.atttypid
      -- CockroachDB keeps an identity column's nextval as its default; it is not one.
      LEFT JOIN pg_attrdef d
        ON d.adrelid = a.attrelid AND d.adnum = a.attnum AND a.attidentity::text = ''
@@ -42,6 +47,7 @@ export async function readPgStructure(
     // A generated column's expression is not a default.
     const defaultExpression = generated ? undefined : optional(row[3]);
     const comment = optional(row[6]);
+    const collation = optional(row[7]);
     return {
       name: text(row[0]),
       dataType: text(row[1]),
@@ -50,6 +56,7 @@ export async function readPgStructure(
       generated,
       ...(defaultExpression === undefined ? {} : { defaultExpression }),
       ...(comment === undefined ? {} : { comment }),
+      ...(collation === undefined ? {} : { attributes: { collation } }),
     };
   });
   const indexes = await reader.listIndexes(table);

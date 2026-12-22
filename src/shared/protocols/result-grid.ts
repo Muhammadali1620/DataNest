@@ -42,6 +42,15 @@ export const WINDOW_OVERSCAN = 50;
 /** Longest text the page may ask the host to copy. */
 export const MAX_CLIPBOARD_CHARS = 20_000_000;
 
+/** Longest error text the page shows; the rest of a longer one is in the log. */
+export const MAX_ERROR_CHARS = 10_000;
+
+/** Longest statement of a result: a big INSERT must not cost its result tab (V17.4). */
+export const MAX_STATEMENT_CHARS = 64_000_000;
+
+/** MySQL's own limit on the values of an ENUM. */
+export const MAX_ENUM_OPTIONS = 65_535;
+
 /** Matching rows one search returns; enough to walk through, cheap to send. */
 export const MAX_SEARCH_HITS = 1000;
 
@@ -50,15 +59,17 @@ export const MAX_SEARCH_LENGTH = 1000;
 
 const resultId = string({ minLength: 1, maxLength: 100 });
 const name = string({ maxLength: 1000 });
+/** A type as the server spells it; an enum spells out all of its values. */
+const typeName = string({ maxLength: 16_000_000 });
 
 const columnSchema = object({
   name,
-  dataType: optional(string({ maxLength: 200 })),
+  dataType: optional(typeName),
 });
 
 const errorSchema = object({
   code: string({ maxLength: 100 }),
-  message: string({ maxLength: 10_000 }),
+  message: string({ maxLength: MAX_ERROR_CHARS }),
   position: optional(number({ integer: true, min: 0 })),
 });
 
@@ -68,13 +79,15 @@ const tabSchema = object({
   /** The statement, shortened for the tab title. */
   title: name,
   /** The statement in full, for the tooltip. */
-  statement: string({ maxLength: 100_000 }),
+  statement: string({ maxLength: MAX_STATEMENT_CHARS }),
   columns: array(columnSchema, { maxLength: 10_000 }),
   rowCount: number({ integer: true, min: 0 }),
   truncated: boolean(),
   affectedRows: optional(number({ integer: true, min: 0 })),
   durationMs: number({ min: 0 }),
   error: optional(errorSchema),
+  /** Running the statement again may change data (INSERT … RETURNING), so it is not refreshed. */
+  changesData: optional(boolean()),
   /** Brought back after an editor restart: the statement is known, the rows are not (V13.12). */
   restored: optional(boolean()),
   /** Set for a table view: which page is shown and how big the table is. */
@@ -101,10 +114,10 @@ const tabSchema = object({
         array(
           nullable(
             object({
-              dataType: name,
+              dataType: typeName,
               kind: literal(...INPUT_KINDS),
               nullable: boolean(),
-              options: optional(array(string({ maxLength: 1000 }), { maxLength: 1000 })),
+              options: optional(array(typeName, { maxLength: MAX_ENUM_OPTIONS })),
             }),
           ),
           { maxLength: 10_000 },
@@ -143,7 +156,7 @@ const tabSchema = object({
 });
 
 const stateSchema = object({
-  tabs: array(tabSchema, { maxLength: 100 }),
+  tabs: array(tabSchema, { maxLength: 10_000 }),
   /** The tab to show; absent when there are none. */
   activeId: optional(resultId),
   /** True while a statement of this document is still running. */
@@ -214,6 +227,7 @@ export const EDIT_ERRORS = [
   'not-editable',
   'no-such-row',
   'row-deleted',
+  'saving',
   'read-only-column',
   'not-null',
   'invalid-integer',
@@ -432,7 +446,7 @@ export const resultGridProtocol = defineProtocol({
           /** Why it failed, in the user's words. */
           message: optional(string({ maxLength: 10_000 })),
           /** The statement that failed, when one did. */
-          statement: optional(string({ maxLength: 100_000 })),
+          statement: optional(string({ maxLength: MAX_STATEMENT_CHARS })),
           /** Statements that ran. */
           statements: optional(number({ integer: true, min: 0 })),
           /** False when saved but the rows could not be read again. */
@@ -470,7 +484,7 @@ export const resultGridProtocol = defineProtocol({
        * the new result arrives as a state update.
        */
       runSql: {
-        params: object({ resultId, sql: string({ maxLength: 1_000_000 }) }),
+        params: object({ resultId, sql: string({ maxLength: MAX_STATEMENT_CHARS }) }),
         result: object({ ok: boolean(), error: optional(string({ maxLength: 10_000 })) }),
       },
       /** Page → host: the clipboard's text, for a paste a webview may not read itself. */

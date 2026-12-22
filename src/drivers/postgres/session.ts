@@ -7,6 +7,8 @@ import {
   type ResolvedConnectionConfig,
 } from '../../shared/connection';
 import type { CellValue } from '../../shared/cell-value';
+import { leadingKeyword } from '../../core/sql/statement-kind';
+import { mayStopEarly } from '../common/row-limit';
 import { identityCheck, sniName, tlsFailure, type TlsMaterial, tlsMaterial } from '../common/tls';
 import type {
   ExecuteEvent,
@@ -171,6 +173,9 @@ interface ResultLike {
   readonly rowCount?: number | null;
 }
 
+/** Around a query with a row limit inside the user's transaction. */
+const LIMIT_SAVEPOINT = 'datanest_limit';
+
 const WRITE_COMMANDS = new Set(['INSERT', 'UPDATE', 'DELETE', 'MERGE', 'COPY', 'MOVE']);
 
 class PostgresSession implements Session {
@@ -246,6 +251,23 @@ class PostgresSession implements Session {
     let batch: CellValue[][] = [];
     let rowCount = 0;
     let limitHit = false as boolean;
+    let stopped = false as boolean;
+    // Stopping a statement fails the transaction it is in, so inside one a query that may
+    // be stopped gets a savepoint to come back to.
+    const inTransaction = this.transactionState() === 'open';
+    const fenced =
+      inTransaction &&
+      Number.isFinite(rowLimit) &&
+      /^(SELECT|WITH|VALUES|TABLE)$/u.test(leadingKeyword(sql)) &&
+      mayStopEarly(sql, 'postgres');
+    const stoppable = fenced || (!inTransaction && mayStopEarly(sql, 'postgres'));
+    if (fenced) {
+      try {
+        await this.client.query(`SAVEPOINT ${LIMIT_SAVEPOINT}`);
+      } catch (error) {
+        throw toPgDbError(error);
+      }
+    }
     let affectedRows: number | undefined;
     let settled = false as boolean;
 
@@ -298,7 +320,10 @@ class PostgresSession implements Session {
         if (!limitHit) {
           limitHit = true;
           // Stop the server from producing rows nobody will see.
-          void this.cancel(token);
+          if (stoppable) {
+            stopped = true;
+            void this.cancel(token);
+          }
         }
         return;
       }
@@ -345,11 +370,29 @@ class PostgresSession implements Session {
       for await (const event of queue) {
         yield event;
       }
+      if (fenced) {
+        await this.leaveFence(stopped);
+      }
     } finally {
       if (!settled) {
         // The consumer stopped early; free the server and drop the rest.
         void this.cancel(token);
       }
+    }
+  }
+
+  /** Lets the savepoint around a limited query go, undoing the failure a stop left behind. */
+  private async leaveFence(stopped: boolean): Promise<void> {
+    try {
+      if (stopped) {
+        // A cancel still on its way must not hit the statements below.
+        await this.cancelling?.catch(() => undefined);
+        await this.client.query(`ROLLBACK TO SAVEPOINT ${LIMIT_SAVEPOINT}`);
+        this.lastFailed = false;
+      }
+      await this.client.query(`RELEASE SAVEPOINT ${LIMIT_SAVEPOINT}`);
+    } catch (error) {
+      throw toPgDbError(error);
     }
   }
 

@@ -171,7 +171,7 @@ export class TableViewer {
         ? undefined
         : await this.columnTypes(
             await this.deps.manager.acquire(TableViewer.owner(documentUri), view.target),
-            view.target.connectionId,
+            view.target,
             view.table,
           );
     const where = buildWhere(dialect, driver.id, view.filter, types);
@@ -215,7 +215,7 @@ export class TableViewer {
       const types =
         driver.dialect.comparisonLiteral === undefined || filter === undefined
           ? undefined
-          : await this.columnTypes(session, request.target.connectionId, request.table);
+          : await this.columnTypes(session, request.target, request.table);
       const where = buildWhere(driver.dialect, driver.id, filter, types);
       const orderBy = buildOrderBy(driver.dialect, request.sort);
       const whereSql = where === undefined ? '' : ` WHERE ${where}`;
@@ -237,6 +237,7 @@ export class TableViewer {
           syntax: syntaxOf(driver.id),
           schemas: driver.capabilities.schemas,
           driver: driver.id,
+          database: request.target.database,
           logger: this.logger,
           readOnly: this.deps.manager.isReadOnly(request.target.connectionId),
         },
@@ -291,11 +292,14 @@ export class TableViewer {
   /** The types of a table's columns by name; empty when they cannot be read (the filter then falls back). */
   private async columnTypes(
     session: Session,
-    connectionId: string,
+    target: SessionTarget,
     table: TableRef,
   ): Promise<ColumnTypes> {
     try {
-      const columns = await this.deps.cache.wrap(connectionId, session.metadata).listColumns(table);
+      const { database } = target;
+      const columns = await this.deps.cache
+        .wrap(target.connectionId, session.metadata)
+        .listColumns(database === undefined ? table : { database, ...table });
       return new Map(columns.map((column) => [column.name, column.dataType]));
     } catch {
       return new Map();

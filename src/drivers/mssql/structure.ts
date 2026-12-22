@@ -36,7 +36,9 @@ export async function readMssqlStructure(
   }
   const rows = await read(
     `SELECT c.name, ${TYPE_TEXT}, c.is_nullable, dc.definition, c.is_identity, c.is_computed,
-            CAST(ep.value AS nvarchar(max))
+            CAST(ep.value AS nvarchar(max)),
+            CASE WHEN c.collation_name <> CAST(DATABASEPROPERTYEX(DB_NAME(), 'Collation') AS nvarchar(128))
+                 THEN c.collation_name END
      FROM sys.columns c
      JOIN sys.types t ON t.user_type_id = c.user_type_id
      LEFT JOIN sys.default_constraints dc ON dc.object_id = c.default_object_id
@@ -49,6 +51,7 @@ export async function readMssqlStructure(
   const columns = rows.map((row): ColumnDetail => {
     const defaultExpression = optionalText(row[3]);
     const comment = optionalText(row[6]);
+    const collation = optionalText(row[7]);
     return {
       name: text(row[0]),
       dataType: text(row[1]),
@@ -59,6 +62,7 @@ export async function readMssqlStructure(
         ? {}
         : { defaultExpression: unwrapDefault(defaultExpression) }),
       ...(comment === undefined || comment === '' ? {} : { comment }),
+      ...(collation === undefined ? {} : { attributes: { collation } }),
     };
   });
   const indexes = await reader.listIndexes(table);

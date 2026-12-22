@@ -5,7 +5,7 @@
   import type { MessageKey } from '../../l10n/en';
   import type { Translate } from '../../lib/i18n';
   import { FILTER_OPERATORS, type FilterOperator, needsValue } from '../../../../src/shared/table-filter';
-  import type { DistinctValues } from './column-filter';
+  import { conditionFor, type DistinctValues, listedValue } from './column-filter';
 
   interface Props {
     columnName: string;
@@ -47,7 +47,7 @@
   }
 
   function pick(value: string): void {
-    onApply({ operator: 'eq', value });
+    onApply(conditionFor(value));
   }
 
   function onKey(event: KeyboardEvent): void {
@@ -117,7 +117,7 @@
     <ul class="values" data-testid="colfilter-values">
       {#each shown as value (value)}
         <li>
-          <button type="button" class="value" title={value} onclick={() => { pick(value); }}>{value === '' ? t('colfilter.empty') : value}</button>
+          <button type="button" class="value" title={listedValue(value)} onclick={() => { pick(value); }}>{value === '' ? t('colfilter.empty') : listedValue(value)}</button>
         </li>
       {/each}
       {#if shown.length === 0}<li class="none">{t('colfilter.noMatch')}</li>{/if}

@@ -62,6 +62,8 @@ export interface ResultSummary {
   readonly sort?: ResultSort;
   /** Set for a table view, which is paged rather than scrolled to the end. */
   readonly page?: ResultPage;
+  /** Running the statement again may change data, so nothing re-reads it on its own (V17.4). */
+  readonly changesData?: boolean;
   /** The server-side filter a table view was read with. */
   readonly filter?: TableFilter;
   /** Whether rows can be edited in place; absent for statements that return no rows. */
@@ -159,6 +161,8 @@ export interface NewResult {
   readonly durationMs: number;
   readonly error?: ResultError;
   readonly page?: ResultPage;
+  /** Running the statement again may change data, so nothing re-reads it on its own (V17.4). */
+  readonly changesData?: boolean;
   readonly filter?: TableFilter;
   /** An order the server already applied (a table view); the rows are not re-sorted. */
   readonly sort?: ResultSort;
@@ -212,6 +216,8 @@ export class ResultStore {
   private readonly sortPause: PauseOptions | undefined;
   /** Which result took the place of a replaced one, so a page can follow its active tab. */
   private readonly successors = new Map<string, string>();
+  /** Results whose edits are being saved right now. */
+  private readonly held = new Set<string>();
   private nextId = 1;
 
   constructor(options: ResultStoreOptions = {}) {
@@ -245,6 +251,7 @@ export class ResultStore {
       durationMs: result.durationMs,
       ...(result.error === undefined ? {} : { error: result.error }),
       ...(result.page === undefined ? {} : { page: result.page }),
+      ...(result.changesData === true ? { changesData: true } : {}),
       ...(result.filter === undefined ? {} : { filter: result.filter }),
       ...(result.sort === undefined ? {} : { sort: result.sort }),
       ...(result.edit === undefined ? {} : { edit: result.edit }),
@@ -301,13 +308,15 @@ export class ResultStore {
 
   /**
    * Drops the oldest unpinned results of a document until it is within the limit. The
-   * result just added or brought back (`keep`) stays, so a document full of pins grows.
+   * result just added or brought back (`keep`) stays, and so does one with unsaved changes,
+   * so a document full of pins or edits grows.
    */
   private enforceLimit(ids: string[], keep: string): void {
     while (ids.length > MAX_RESULTS_PER_DOCUMENT) {
-      const at = ids.findIndex(
-        (other) => other !== keep && this.results.get(other)?.pinned !== true,
-      );
+      const at = ids.findIndex((other) => {
+        const stored = this.results.get(other);
+        return other !== keep && (stored === undefined || (!stored.pinned && !hasPending(stored)));
+      });
       if (at === -1) {
         return;
       }
@@ -589,6 +598,22 @@ export class ResultStore {
       deletions: stored.pending.deletions(stored.rows),
       insertions: stored.pending.insertions(),
     };
+  }
+
+  /**
+   * Holds a result's edits while they are being saved (V17.4): the statements are already
+   * built, and the re-read afterwards starts from a clean slate, so a change made in
+   * between would be neither saved nor kept.
+   */
+  holdEdits(id: string): () => void {
+    this.held.add(id);
+    return () => {
+      this.held.delete(id);
+    };
+  }
+
+  areEditsHeld(id: string): boolean {
+    return this.held.has(id);
   }
 
   /** Throws away every pending change of a result. */

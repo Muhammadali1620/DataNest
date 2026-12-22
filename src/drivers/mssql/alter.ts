@@ -43,6 +43,9 @@ function dropPrimaryKeySql(
   ].join('\n');
 }
 
+/** Types that have a collation. */
+const TEXT_TYPE = /^n?(char|varchar|text)\b/iu;
+
 export function mssqlAlterTable(
   table: TableRef,
   before: TableDesign,
@@ -107,12 +110,14 @@ export function mssqlAlterTable(
       statements.push(dropDefaultSql(ref, name));
     }
     if (change.type || change.nullable) {
-      // ALTER COLUMN restates the whole column: type and nullability together.
+      // ALTER COLUMN restates the whole column: type, collation and nullability together.
       const nullable = next.nullable && !next.primaryKey;
+      const type = composeType(next.type, next.length);
+      const own = background.columnAttributes?.get(old.original ?? old.name)?.collation;
+      const collate =
+        own !== undefined && /^\w+$/u.test(own) && TEXT_TYPE.test(type) ? ` COLLATE ${own}` : '';
       statements.push(
-        alter(
-          `ALTER COLUMN ${q(name)} ${composeType(next.type, next.length)} ${nullable ? 'NULL' : 'NOT NULL'}`,
-        ),
+        alter(`ALTER COLUMN ${q(name)} ${type}${collate} ${nullable ? 'NULL' : 'NOT NULL'}`),
       );
     }
     if ((retype || change.defaultValue) && next.defaultValue.trim() !== '') {

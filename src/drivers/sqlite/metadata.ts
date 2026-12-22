@@ -43,10 +43,30 @@ export class SqliteMetadata implements MetadataReader {
        ORDER BY name`,
       [],
     );
-    return rows.map((row) => ({
-      name: asText(row[0]) ?? '',
-      kind: asText(row[1]) === 'view' ? ('view' as const) : ('table' as const),
-    }));
+    const shadows = await this.shadowTables();
+    return rows
+      .map((row) => ({
+        name: asText(row[0]) ?? '',
+        kind: asText(row[1]) === 'view' ? ('view' as const) : ('table' as const),
+      }))
+      .filter((table) => !shadows.has(table.name));
+  }
+
+  /**
+   * The tables a virtual table keeps its data in (FTS5 has five). They come and go with it,
+   * so neither the tree nor a dump may treat them as the user's.
+   */
+  private async shadowTables(): Promise<ReadonlySet<string>> {
+    try {
+      const rows = await this.session.queryRows(
+        "SELECT name FROM pragma_table_list WHERE type = 'shadow'",
+        [],
+      );
+      return new Set(rows.map((row) => asText(row[0]) ?? ''));
+    } catch {
+      // SQLite before 3.37 has no such pragma.
+      return new Set();
+    }
   }
 
   async listColumns(table: TableRef): Promise<ColumnInfo[]> {

@@ -694,3 +694,51 @@ describe('ALTER on sqlite', () => {
     expect((await runAll(session, 'SELECT COUNT(*) FROM goods')).rows).toEqual([[3]]);
   });
 });
+
+describe('ALTER on postgres: nothing is lost (V17.4)', () => {
+  const table = { schema: 'public', name: 'alter_keep' };
+  let session: Session;
+
+  beforeEach(async () => {
+    session = await postgresDriver.openSession(serverConfig('postgres', 'postgres'));
+    await runAll(session, 'DROP TABLE IF EXISTS alter_keep');
+    await runAll(
+      session,
+      `CREATE TABLE alter_keep (
+         "Id" INT PRIMARY KEY,
+         code VARCHAR(20) COLLATE "C",
+         tags VARCHAR(10)[]
+       )`,
+    );
+    await runAll(session, 'CREATE INDEX ix_keep ON alter_keep (code varchar_pattern_ops DESC)');
+  });
+
+  afterEach(async () => {
+    await runAll(session, 'DROP TABLE IF EXISTS alter_keep');
+    await session.close();
+  });
+
+  it('keeps the collation of a longer column, and sees the quoted key and the index as is', async () => {
+    const { reloaded } = await apply(session, postgresDriver, table, (design) => ({
+      ...design,
+      columns: design.columns.map((column) =>
+        column.name === 'code'
+          ? { ...column, length: '40' }
+          : column.name === 'tags'
+            ? { ...column, length: '15' }
+            : column,
+      ),
+    }));
+    const { columns, primaryKey } = await session.metadata.describeTable(table);
+    expect(primaryKey).toEqual(['Id']);
+    expect(columns[1]).toMatchObject({
+      dataType: 'character varying(40)',
+      attributes: { collation: 'pg_catalog."C"' },
+    });
+    expect(columns[2]?.dataType).toBe('character varying(15)[]');
+    expect(columns[2]).not.toHaveProperty('attributes');
+    expect(reloaded.background.fixedIndexes.map((index) => index.columns)).toEqual([
+      ['code varchar_pattern_ops DESC'],
+    ]);
+  });
+});

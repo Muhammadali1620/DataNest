@@ -629,6 +629,54 @@ describe('result grid App', () => {
       });
     });
 
+    it('copies every selected row, however many windows they take (V17.4)', async () => {
+      const harness = await grid();
+      const rows = Array.from({ length: 4500 }, (_, index) => [index, 'x']);
+      harness.handler.mockImplementation((params: unknown) => {
+        const { resultId, offset, limit } = params as Record<'offset' | 'limit', number> & {
+          resultId: string;
+        };
+        return {
+          resultId,
+          offset,
+          rows: rows.slice(offset, offset + limit),
+          rowCount: rows.length,
+          changes: [],
+          states: [],
+        };
+      });
+      harness.host.emit('state', {
+        tabs: [tab({ rowCount: rows.length })],
+        activeId: 'result-1',
+        running: false,
+      });
+      await flush();
+      await fireEvent.keyDown(screen.getByTestId('grid'), { key: 'a', ctrlKey: true });
+      await fireEvent.keyDown(screen.getByTestId('grid'), { key: 'c', ctrlKey: true });
+      await waitFor(() => {
+        expect(harness.copied).toHaveBeenCalledTimes(1);
+      });
+      const [{ text }] = harness.copied.mock.calls[0] as [{ text: string }];
+      expect(text.split('\r\n')).toHaveLength(4500);
+      expect(text.endsWith('4499\tx')).toBe(true);
+    });
+
+    it('refuses to copy more rows than a clipboard should hold, and says so', async () => {
+      const { host, copied } = await grid();
+      host.emit('state', {
+        tabs: [tab({ rowCount: 100_001 })],
+        activeId: 'result-1',
+        running: false,
+      });
+      await flush();
+      await fireEvent.keyDown(screen.getByTestId('grid'), { key: 'a', ctrlKey: true });
+      await fireEvent.keyDown(screen.getByTestId('grid'), { key: 'c', ctrlKey: true });
+      await waitFor(() => {
+        expect(screen.queryByText(/Too many rows to copy/u)).not.toBeNull();
+      });
+      expect(copied).not.toHaveBeenCalled();
+    });
+
     it('copies nothing when no cell is selected', async () => {
       const { copied } = await grid();
       await fireEvent.keyDown(screen.getByTestId('grid'), { key: 'c', ctrlKey: true });

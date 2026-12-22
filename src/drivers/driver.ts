@@ -323,6 +323,12 @@ export interface MetadataReader {
   listDatabases(): Promise<string[]>;
   /** Schemas of a database; only when `capabilities.schemas`. */
   listSchemas(database?: string): Promise<string[]>;
+  /**
+   * What the session itself adds to a table name as it was written: the database USE
+   * switched to, the schema the search path leads to. Asked anew every time, because any
+   * statement may change it. Absent where a name always means the same (SQLite).
+   */
+  currentScope?(table: TableRef): Promise<ObjectScope>;
   listTables(scope: ObjectScope): Promise<TableInfo[]>;
   /**
    * Estimated rows, size and comment of the tables and views of a scope, from the

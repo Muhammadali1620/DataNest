@@ -150,7 +150,7 @@ describe('checkPlanFor', () => {
     });
     expect(plan.statements[0]).toBe('PRAGMA foreign_keys = OFF');
     expect(plan.statements[3]).toContain('CONSTRAINT "id_pos" CHECK (id > 0)');
-    expect(plan.statements.at(-1)).toBe('COMMIT');
+    expect(plan.statements.slice(-2)).toEqual(['COMMIT', 'PRAGMA foreign_keys = ON']);
     expect(plan.recovery).toContain('ROLLBACK');
     const dropped = checkPlanFor(
       sqliteDialect,

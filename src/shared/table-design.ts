@@ -118,6 +118,10 @@ export interface TableBackground {
   readonly generatedColumns: readonly string[];
   /** What a column has besides the design, by its name in the database (MySQL). */
   readonly columnAttributes?: ReadonlyMap<string, ColumnAttributes>;
+  /** SQLite: the columns of the primary key in key order, when the table has them otherwise. */
+  readonly primaryKeyOrder?: readonly string[];
+  /** SQLite: foreign keys checked only at COMMIT, by the names they were read with. */
+  readonly deferredKeys?: readonly string[];
   /** Index names that stand behind a UNIQUE constraint (PostgreSQL) or are automatic (SQLite). */
   readonly constraintIndexes: readonly string[];
   /** SQLite: SQL of the indexes and triggers a rebuild must create again. */
@@ -174,9 +178,9 @@ export const ROW_FORMATS = [
   'PAGE',
 ] as const;
 
-/** Words that may follow a length: `decimal(10,2) unsigned`, `time(3) with time zone`. */
+/** What may follow a length: `decimal(10,2) unsigned`, `time(3) with time zone`, `varchar(10)[]`. */
 const TYPE_SUFFIX =
-  /\s+((unsigned|zerofill|with|without|character|charset|collate|array)\b|\/\*).*$/i;
+  /(?:\s+(?:(?:unsigned|zerofill|with|without|character|charset|collate|array)\b|\/\*)|(?<=\w)\s*\[).*$/i;
 
 /** `varchar` + `255` → `varchar(255)`; a suffix stays after the parentheses. */
 export function composeType(type: string, length: string): string {
@@ -210,7 +214,7 @@ export function splitType(full: string): { type: string; length: string } {
   const before = text.slice(0, open).trimEnd();
   const after = text.slice(close + 1).trim();
   return {
-    type: after === '' ? before : `${before} ${after}`,
+    type: after === '' ? before : `${before}${after.startsWith('[') ? '' : ' '}${after}`,
     length: text.slice(open + 1, close).trim(),
   };
 }

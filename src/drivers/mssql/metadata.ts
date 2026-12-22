@@ -53,6 +53,20 @@ export class MssqlMetadata implements MetadataReader {
     return rows.map((row) => text(row[0])).filter((name) => name !== '');
   }
 
+  /** USE moves the session to another database; a bare name is looked for in the user's schema first. */
+  async currentScope(table: TableRef): Promise<ObjectScope> {
+    const [row] = await this.read(
+      'SELECT DB_NAME(), OBJECT_SCHEMA_NAME(OBJECT_ID(QUOTENAME(@p1)))',
+      [table.name],
+    );
+    const database = optionalText(row?.[0]);
+    const schema = table.schema === undefined ? optionalText(row?.[1]) : undefined;
+    return {
+      ...(database === undefined ? {} : { database }),
+      ...(schema === undefined ? {} : { schema }),
+    };
+  }
+
   async listTables(scope: ObjectScope): Promise<TableInfo[]> {
     const rows = await this.read(
       `SELECT o.name, RTRIM(o.type)

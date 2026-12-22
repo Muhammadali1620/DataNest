@@ -1052,6 +1052,7 @@ export const en = {
   'grid.duplicateRows': 'Duplicate',
   'grid.deleteRows': 'Delete',
   'grid.restoreRows': 'Restore',
+  'grid.editError.saving': 'The changes are being saved; wait for it to finish',
   'grid.editError.row-deleted': 'The row is marked for deletion; restore it first',
   'grid.save': 'Save {0} changes',
   'grid.saving': 'Saving…',
@@ -1668,6 +1669,8 @@ export const en = {
   'grid.importHint': 'Import rows into this table from a file',
   'grid.refresh': 'Refresh',
   'grid.refreshHint': 'Read the rows again now',
+  'grid.refreshChanges':
+    'Not refreshed: this statement may change data, and refreshing would run it again',
   'grid.tools': 'Tools',
   'grid.toolsHint': 'Open the Tools page: hashes, encoders, colours, images, network checks',
   'grid.customPageSize': 'Custom…',

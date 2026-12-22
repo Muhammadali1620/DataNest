@@ -48,6 +48,19 @@ describe('postgres alterTable', () => {
     ]);
   });
 
+  it('keeps the collation of a text column that changes type (V17.4)', () => {
+    const background: TableBackground = {
+      ...NO_BACKGROUND,
+      columnAttributes: new Map([['note', { collation: 'pg_catalog."C"' }]]),
+    };
+    const change = (type: string) =>
+      body(withColumn(before, 'note', { type, length: '' }), background)[0];
+    expect(change('text')).toBe(
+      'ALTER TABLE "sales"."orders" ALTER COLUMN "note" TYPE text COLLATE pg_catalog."C" USING "note"::text',
+    );
+    expect(change('integer')).not.toContain('COLLATE');
+  });
+
   it('drops a default and NOT NULL', () => {
     const from = withColumn(before, 'note', { nullable: false, defaultValue: "'x'" });
     const plan = postgresDialect.ddl.alterTable(table, from, before, NO_BACKGROUND);

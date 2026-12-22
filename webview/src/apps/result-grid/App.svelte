@@ -38,7 +38,7 @@ import type { RowAction } from '../../../../src/shared/row-action';
   import IconButton from '../../components/IconButton.svelte';
   import MenuButton from '../../components/MenuButton.svelte';
   import type { CodiconName } from '../../lib/codicons';
-  import { COPY_FORMATS, type CopyFormat } from '../../../../src/shared/copy-format';
+  import { COPY_FORMATS, type CopyFormat, MAX_COPY_ROWS } from '../../../../src/shared/copy-format';
   import type { MessageKey } from '../../l10n/en';
   import FilterBar from './FilterBar.svelte';
   import { activeCount } from './filter-model';
@@ -430,6 +430,8 @@ import type { RowAction } from '../../../../src/shared/row-action';
     undefined,
   );
   let saving = $state(false);
+  /** Grows with every save: the rows were read again, so a row number may mean another row. */
+  let savedRounds = $state(0);
 
   function pendingCount(tab: ResultTab | undefined): number {
     return tab === undefined ? 0 : tab.changedCells + tab.insertedRows + tab.deletedRows;
@@ -457,6 +459,8 @@ import type { RowAction } from '../../../../src/shared/row-action';
           message: answer.message ?? t('grid.saveFailed'),
           statement: answer.statement,
         };
+      } else {
+        savedRounds += 1;
       }
     } catch (error) {
       saveProblem = { message: error instanceof Error ? error.message : t('grid.saveFailed') };
@@ -750,19 +754,31 @@ import type { RowAction } from '../../../../src/shared/row-action';
 
   /** Copies the selected cells as TSV, fetching whatever is not loaded yet. */
   async function copySelection(tab: ResultTab, selection: SelectionInfo): Promise<void> {
-    const count = selection.bottom - selection.top + 1;
     failure = undefined;
+    if (selection.bottom - selection.top + 1 > MAX_COPY_ROWS) {
+      failure = t('grid.copyError.too-many-rows');
+      return;
+    }
     try {
-      const window = await rpc.request('rows', {
-        resultId: tab.id,
-        offset: selection.top,
-        limit: Math.min(count, MAX_WINDOW_ROWS),
-      });
-      if (window.resultId !== gridState?.activeId) {
-        return;
+      const rows: CellValue[][] = [];
+      for (let offset = selection.top; offset <= selection.bottom; ) {
+        const window = await rpc.request('rows', {
+          resultId: tab.id,
+          offset,
+          limit: Math.min(selection.bottom - offset + 1, MAX_WINDOW_ROWS),
+        });
+        if (window.resultId !== gridState?.activeId) {
+          return;
+        }
+        if (window.rows.length === 0) {
+          break;
+        }
+        // Only the selected cells travel: headers are a separate action (V2.8).
+        for (const row of window.rows) {
+          rows.push(selection.columns.map((column) => row[column] ?? null));
+        }
+        offset += window.rows.length;
       }
-      // Only the selected cells travel: headers are a separate action (V2.8).
-      const rows = window.rows.map((row) => selection.columns.map((column) => row[column] ?? null));
       rpc.emit('copyText', { text: toTsv(rows) });
     } catch (error) {
       failure = error instanceof Error ? error.message : t('grid.copyFailed');
@@ -906,18 +922,27 @@ import type { RowAction } from '../../../../src/shared/row-action';
   /**
    * Adds a row, fills the fields the user typed and saves it, like a form would. The
    * row is a pending one until the save: when a field or the save fails the message goes
-   * back to the dialog and the row stays pending for the user to fix or revert.
+   * back to the dialog and the row stays pending for the user to fix or revert. Trying
+   * again from the same dialog takes that row back first, or it would be inserted twice.
    */
+  let triedRow: { readonly resultId: string; readonly row: number } | undefined;
+
   async function insertRow(values: ReadonlyMap<number, string>): Promise<string | undefined> {
     const tab = activeTab;
     if (tab === undefined) {
       return t('grid.editFailed');
     }
     try {
+      const failed = triedRow;
+      triedRow = undefined;
+      if (failed?.resultId === tab.id) {
+        await rpc.request('rowAction', { resultId: tab.id, action: 'revert', rows: [failed.row] });
+      }
       const added = await rpc.request('rowAction', { resultId: tab.id, action: 'add', rows: [] });
       if (!added.ok || added.row === undefined) {
         return t(`grid.editError.${added.error ?? 'not-editable'}`);
       }
+      triedRow = { resultId: tab.id, row: added.row };
       for (const [column, text] of values) {
         const problem = await onEdit(added.row, column, { kind: 'text', text });
         if (problem !== undefined) {
@@ -946,9 +971,22 @@ import type { RowAction } from '../../../../src/shared/row-action';
     }
   }
 
+  /** Reading again runs the statement again, so one that may change data is left alone. */
+  function canRefresh(tab: ResultTab | undefined): boolean {
+    return tab !== undefined && tab.error === undefined && tab.changesData !== true;
+  }
+
+  /** The user is in the middle of typing a value; rows changing under it would lose it. */
+  function isTyping(): boolean {
+    if (dialog !== undefined || insertOpen || fillOpen) {
+      return true;
+    }
+    return document.activeElement?.matches('.body :is(input, textarea, select)') === true;
+  }
+
   function refreshNow(): void {
     const tab = activeTab;
-    if (tab === undefined || tab.error !== undefined || pendingCount(tab) > 0 || saving) {
+    if (!canRefresh(tab) || tab === undefined || pendingCount(tab) > 0 || saving) {
       return;
     }
     if (tab.page !== undefined) {
@@ -965,7 +1003,11 @@ import type { RowAction } from '../../../../src/shared/row-action';
       return undefined;
     }
     const timer = setInterval(() => {
-      untrack(refreshNow);
+      untrack(() => {
+        if (!isTyping()) {
+          refreshNow();
+        }
+      });
     }, seconds * 1000);
     return () => {
       clearInterval(timer);
@@ -1525,18 +1567,20 @@ import type { RowAction } from '../../../../src/shared/row-action';
               icon="refresh"
               tone="green"
               label={t('grid.refresh')}
-              hint={t('grid.refreshHint')}
+              hint={canRefresh(activeTab) ? t('grid.refreshHint') : t('grid.refreshChanges')}
               data-testid="refresh"
-              disabled={paging || saving || pendingCount(activeTab) > 0}
+              disabled={paging || saving || pendingCount(activeTab) > 0 || !canRefresh(activeTab)}
               onclick={refreshNow}
             />
             <MenuButton
               icon="sync"
               tone={refreshSeconds === 0 ? 'blue' : 'green'}
               label={t('grid.autoRefresh')}
-              hint={refreshSeconds === 0
-                ? t('grid.autoRefreshHint')
-                : t('grid.autoRefreshOn', refreshSeconds)}
+              hint={!canRefresh(activeTab)
+                ? t('grid.refreshChanges')
+                : refreshSeconds === 0
+                  ? t('grid.autoRefreshHint')
+                  : t('grid.autoRefreshOn', refreshSeconds)}
               testid="auto-refresh"
               items={REFRESH_CHOICES.map((seconds) => ({
                 id: String(seconds),
@@ -1790,6 +1834,7 @@ import type { RowAction } from '../../../../src/shared/row-action';
             <div class="grid-wrap" class:hidden={view.layout !== 'table'}>
             <Grid
               resetKey={`${activeTab.id}:${activeTab.rowCount}:${activeTab.columns.length}:${display.order.join(',')}`}
+              rowsKey={`${activeTab.sort?.column ?? ''}${activeTab.sort?.direction ?? ''}:${savedRounds}`}
               order={display.order}
               pinnedCount={display.pinnedCount}
               onFit={fit}
@@ -1869,7 +1914,7 @@ import type { RowAction } from '../../../../src/shared/row-action';
             <RecordPanel
               row={focused?.row}
               rowCount={displayCount(activeTab)}
-              rowKey={`${activeTab.id}:${activeTab.revision}:${activeTab.sort?.column ?? ''}${activeTab.sort?.direction ?? ''}:${focused?.row ?? ''}`}
+              rowKey={`${activeTab.id}:${savedRounds}:${activeTab.sort?.column ?? ''}${activeTab.sort?.direction ?? ''}:${focused?.row ?? ''}`}
               columns={activeTab.columns}
               cells={focused === undefined ? undefined : rowAt(focused.row)}
               {editColumns}
@@ -2040,6 +2085,7 @@ import type { RowAction } from '../../../../src/shared/row-action';
       onInsert={insertRow}
       onClose={() => {
         insertOpen = false;
+        triedRow = undefined;
       }}
       {t}
     />

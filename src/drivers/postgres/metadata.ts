@@ -55,6 +55,24 @@ export class PostgresMetadata implements MetadataReader {
     return rows.map((row) => asText(row[0]) ?? '').filter((name) => name !== '');
   }
 
+  /** A connection never leaves its database; the schema of a bare name is up to search_path. */
+  async currentScope(table: TableRef): Promise<ObjectScope> {
+    if (table.schema !== undefined) {
+      return {};
+    }
+    const rows = await this.query(
+      `SELECT n.nspname
+       FROM pg_class c
+       JOIN pg_namespace n ON n.oid = c.relnamespace
+       WHERE c.relname IN ($1::text, lower($1::text)) AND pg_table_is_visible(c.oid)
+       ORDER BY CASE WHEN c.relname = $1::text THEN 0 ELSE 1 END
+       LIMIT 1`,
+      [table.name],
+    );
+    const schema = asText(rows[0]?.[0]);
+    return schema === undefined ? {} : { schema };
+  }
+
   async listTables(scope: ObjectScope): Promise<TableInfo[]> {
     const rows = await this.query(
       `SELECT c.relname, c.relkind::text
@@ -239,11 +257,18 @@ export class PostgresMetadata implements MetadataReader {
   }
 
   async listIndexes(table: TableRef): Promise<IndexInfo[]> {
-    // One row per key part; pg_get_indexdef(oid, n, true) prints a column or an
-    // expression the same way the server would.
+    // One row per key part: a column by its name as it is, an expression the way the
+    // server prints it. pg_get_indexdef would quote "Id", and no column is called that.
+    // A part with a direction or an operator class of its own says so, which keeps the
+    // designer from writing the index again without them.
     const rows = await this.query(
       `SELECT ic.relname, i.indisunique, i.indisprimary, am.amname,
-              pg_get_indexdef(i.indexrelid, k.n::int, true),
+              COALESCE(a.attname::text, pg_get_indexdef(i.indexrelid, k.n::int, true))
+                || CASE WHEN i.indisprimary THEN '' ELSE
+                     COALESCE((SELECT ' ' || opc.opcname FROM pg_opclass opc
+                               WHERE opc.oid = i.indclass[k.n - 1] AND NOT opc.opcdefault), '')
+                     || CASE WHEN i.indoption[k.n - 1]::int & 1 = 1 THEN ' DESC' ELSE '' END
+                   END,
               pg_get_expr(i.indpred, i.indrelid, true),
               EXISTS (SELECT 1 FROM pg_constraint con
                       WHERE con.conindid = i.indexrelid AND con.contype IN ('u', 'x'))
@@ -253,6 +278,8 @@ export class PostgresMetadata implements MetadataReader {
        JOIN pg_namespace n ON n.oid = c.relnamespace
        JOIN pg_am am ON am.oid = ic.relam
        CROSS JOIN LATERAL generate_series(1, i.indnkeyatts) AS k(n)
+       LEFT JOIN pg_attribute a
+         ON a.attrelid = i.indrelid AND a.attnum = i.indkey[k.n - 1] AND a.attnum <> 0
        WHERE n.nspname = $1 AND c.relname = $2
        ORDER BY i.indisprimary DESC, ic.relname, k.n`,
       [table.schema ?? DEFAULT_SCHEMA, table.name],

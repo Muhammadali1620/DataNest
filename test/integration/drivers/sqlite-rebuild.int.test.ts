@@ -108,6 +108,111 @@ describe('sqlite designer rebuild', () => {
     ).toEqual(['ix_price']);
   });
 
+  describe('keeps what only the CREATE text says (V17.4)', () => {
+    beforeAll(async () => {
+      for (const sql of [
+        'CREATE TABLE owners (id INTEGER PRIMARY KEY, code TEXT UNIQUE)',
+        `CREATE TABLE pets (
+           id INTEGER PRIMARY KEY AUTOINCREMENT,
+           name TEXT COLLATE NOCASE UNIQUE,
+           born TEXT DEFAULT (datetime('now')),
+           owner INTEGER REFERENCES owners (id) DEFERRABLE INITIALLY DEFERRED,
+           code TEXT REFERENCES owners (code) ON DELETE CASCADE,
+           tag TEXT,
+           UNIQUE (tag COLLATE NOCASE)
+         )`,
+        'CREATE INDEX pets_born ON pets (born DESC, name)',
+        "INSERT INTO pets (id, name, tag) VALUES (1, 'Rex', 'a'), (90, 'Tom', 'b')",
+        'DELETE FROM pets WHERE id = 90',
+        'CREATE TABLE seats (hall TEXT, place INTEGER, note TEXT, PRIMARY KEY (place, hall))',
+      ]) {
+        await runAll(session, sql);
+      }
+      await alter('pets', (design) => ({
+        ...design,
+        columns: design.columns.map((c) => (c.name === 'code' ? { ...c, type: 'varchar' } : c)),
+      }));
+      await alter('seats', (design) => ({
+        ...design,
+        columns: design.columns.map((c) => (c.name === 'note' ? { ...c, type: 'blob' } : c)),
+      }));
+    });
+
+    it('collations, of columns and of a UNIQUE constraint', async () => {
+      expect(firstColumn(await runAll(session, "SELECT id FROM pets WHERE name = 'REX'"))).toEqual([
+        1,
+      ]);
+      await expect(runAll(session, "INSERT INTO pets (name) VALUES ('rEx')")).rejects.toThrow();
+      await expect(runAll(session, "INSERT INTO pets (tag) VALUES ('A')")).rejects.toThrow();
+    });
+
+    it('the direction of an index', async () => {
+      const rows = await runAll(
+        session,
+        'SELECT "desc" FROM pragma_index_xinfo(\'pets_born\') WHERE "key" = 1',
+      );
+      expect(firstColumn(rows)).toEqual([1, 0]);
+    });
+
+    it('a default that is an expression', async () => {
+      await runAll(session, 'INSERT INTO pets (id) VALUES (5)');
+      const [born] = firstColumn(await runAll(session, 'SELECT born FROM pets WHERE id = 5'));
+      expect(born).toMatch(/^\d{4}-\d{2}-\d{2} /u);
+    });
+
+    it('the numbers AUTOINCREMENT has given out', async () => {
+      await runAll(session, "INSERT INTO pets (name) VALUES ('Next')");
+      const [id] = firstColumn(await runAll(session, "SELECT id FROM pets WHERE name = 'Next'"));
+      expect(id).toBe(91);
+    });
+
+    it('a foreign key that waits for COMMIT, and only that one', async () => {
+      expect(await createText('pets')).toMatch(
+        /\("owner"\) REFERENCES "owners" \("id"\) DEFERRABLE INITIALLY DEFERRED/u,
+      );
+      await runAll(session, 'BEGIN');
+      await runAll(session, "INSERT INTO pets (name, owner) VALUES ('Early', 7)");
+      await runAll(session, 'INSERT INTO owners (id) VALUES (7)');
+      await runAll(session, 'COMMIT');
+      await expect(runAll(session, "INSERT INTO pets (code) VALUES ('none')")).rejects.toThrow();
+    });
+
+    it('the order of the primary key', async () => {
+      expect((await session.metadata.describeTable({ name: 'seats' })).primaryKey).toEqual([
+        'place',
+        'hall',
+      ]);
+    });
+
+    it('foreign keys switched on afterwards', async () => {
+      expect(firstColumn(await runAll(session, 'PRAGMA foreign_keys'))).toEqual([1]);
+    });
+
+    it('the same after a change of a check, which rebuilds the table too', async () => {
+      const structure = await session.metadata.describeTable({ name: 'pets' });
+      const plan = driver.dialect.ddl.changeCheck?.({ name: 'pets' }, structure, {
+        action: 'add',
+        name: 'named',
+        expression: "name <> ''",
+      });
+      await runAll(session, "INSERT INTO pets (id, name) VALUES (200, 'Last')");
+      await runAll(session, 'DELETE FROM pets WHERE id = 200');
+      for (const statement of plan?.statements ?? []) {
+        await runAll(session, statement);
+      }
+      await runAll(session, "INSERT INTO pets (name) VALUES ('Newest')");
+      const [id] = firstColumn(await runAll(session, "SELECT id FROM pets WHERE name = 'Newest'"));
+      expect(id).toBe(201);
+      expect(firstColumn(await runAll(session, 'PRAGMA foreign_keys'))).toEqual([1]);
+    });
+  });
+
+  it('lists a full-text table without the tables it keeps its data in (V17.4)', async () => {
+    await runAll(session, 'CREATE VIRTUAL TABLE notes_fts USING fts5(body)');
+    const names = (await session.metadata.listTables({})).map((table) => table.name);
+    expect(names.filter((name) => name.startsWith('notes_fts'))).toEqual(['notes_fts']);
+  });
+
   it('follows a renamed column into the conditions', async () => {
     await alter('products', (design) => ({
       ...design,

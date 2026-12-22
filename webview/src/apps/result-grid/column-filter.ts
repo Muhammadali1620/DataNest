@@ -7,6 +7,7 @@ import {
   type FilterCondition,
   type FilterOperator,
   MAX_FILTER_CONDITIONS,
+  MAX_FILTER_VALUE_LENGTH,
   needsValue,
   type TableFilter,
 } from '../../../../src/shared/table-filter';
@@ -14,8 +15,18 @@ import {
 /** At most this many distinct values are offered; a column of ids would be a wall. */
 export const MAX_DISTINCT_VALUES = 200;
 
-/** Longest value listed in full; longer ones are cut in the list but filter by their start. */
-const MAX_VALUE_LENGTH = 120;
+/** Longest value listed in full; the rest of a longer one is not shown. */
+const MAX_LISTED_LENGTH = 120;
+
+/** How a value looks in the list. */
+export function listedValue(value: string): string {
+  return value.length > MAX_LISTED_LENGTH ? `${value.slice(0, MAX_LISTED_LENGTH)}…` : value;
+}
+
+/** The condition a picked value stands for: the value itself, or its start when a filter cannot hold it. */
+export function conditionFor(value: string): { operator: FilterOperator; value: string } {
+  return { operator: value.length >= MAX_FILTER_VALUE_LENGTH ? 'startsWith' : 'eq', value };
+}
 
 export interface DistinctValues {
   readonly values: readonly string[];
@@ -36,7 +47,7 @@ export function distinctValues(
     if (value === undefined || value === null) {
       continue;
     }
-    const text = cellText(value, { nullText: '' }).slice(0, MAX_VALUE_LENGTH);
+    const text = cellText(value, { nullText: '' }).slice(0, MAX_FILTER_VALUE_LENGTH);
     if (seen.has(text)) {
       continue;
     }

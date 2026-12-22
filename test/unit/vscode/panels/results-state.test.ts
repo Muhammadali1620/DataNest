@@ -38,6 +38,34 @@ describe('buildState', () => {
     expect(() => resultGridProtocol.webview.events.state.parse(state)).not.toThrow();
   });
 
+  it('fits whatever a server and a user can produce into the protocol (V17.4)', () => {
+    const options = Array.from({ length: 3000 }, (_, index) => `option-${index}`);
+    const dataType = `enum(${options.map((option) => `'${option}'`).join(',')})`;
+    const state = buildState(
+      [
+        summary({
+          statement: `SELECT '${'x'.repeat(500_000)}'`,
+          columns: [{ name: 'one', dataType }],
+          changesData: true,
+          edit: {
+            editable: true,
+            table: { name: 't' },
+            columnMap: ['one'],
+            columns: [{ name: 'one', dataType, nullable: false, kind: 'enum', options }],
+            keyColumns: ['one'],
+            keyIndexes: [0],
+          },
+        }),
+        summary({ id: 'result-2', error: { code: 'syntax', message: 'x'.repeat(50_000) } }),
+      ],
+      undefined,
+      false,
+    );
+    expect(state.tabs[0]?.changesData).toBe(true);
+    expect(state.tabs[1]).not.toHaveProperty('changesData');
+    expect(() => resultGridProtocol.webview.events.state.parse(state)).not.toThrow();
+  });
+
   it('marks only pinned results (V12.5)', () => {
     const state = buildState(
       [summary(), summary({ id: 'result-2', pinned: true })],

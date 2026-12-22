@@ -42,7 +42,7 @@
           </tr>
         </thead>
         <tbody>
-          {#each turned.lines as line (line.name)}
+          {#each turned.lines as line, at (at)}
             <tr>
               <th scope="row">{line.name}</th>
               {#each line.cells as cell, index (index)}

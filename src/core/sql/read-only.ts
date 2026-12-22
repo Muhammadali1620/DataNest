@@ -10,6 +10,8 @@ import { isTrivia, syntaxOf, textOf, tokenize, type SqlSyntax } from './tokenize
 interface Word {
   readonly text: string;
   readonly depth: number;
+  /** An opening parenthesis follows, as after the name of a function. */
+  called: boolean;
 }
 
 interface Scan {
@@ -24,11 +26,16 @@ function scan(sql: string, syntax: SqlSyntax): Scan {
   const topPunctuation: string[] = [];
   let depth = 0;
   let hasParentheses = false;
+  let previous: Word | undefined;
   for (const token of tokenize(sql, syntax)) {
     if (isTrivia(token)) {
       continue;
     }
     const text = textOf(sql, token);
+    if (text === '(' && previous !== undefined) {
+      previous.called = true;
+    }
+    previous = undefined;
     if (token.kind === 'punctuation') {
       if (text === '(') {
         depth += 1;
@@ -39,7 +46,8 @@ function scan(sql: string, syntax: SqlSyntax): Scan {
         topPunctuation.push(text);
       }
     } else if (token.kind === 'word') {
-      words.push({ text: text.toUpperCase(), depth });
+      previous = { text: text.toUpperCase(), depth, called: false };
+      words.push(previous);
     }
   }
   return { words, topPunctuation, hasParentheses };
@@ -61,6 +69,54 @@ const MAIN_VERBS = new Set([
 
 /** Verbs that write wherever they appear, e.g. in a data-modifying CTE of PostgreSQL. */
 const WRITE_VERBS = new Set(['INSERT', 'UPDATE', 'DELETE', 'MERGE', 'REPLACE']);
+
+/**
+ * True for a verb that writes here. REPLACE() and INSERT() are also functions of text, and
+ * SQL Server names a way to join MERGE JOIN.
+ */
+function writes(words: readonly Word[], index: number): boolean {
+  const word = words[index];
+  if (word === undefined || !WRITE_VERBS.has(word.text)) {
+    return false;
+  }
+  if (word.called && (word.text === 'REPLACE' || word.text === 'INSERT')) {
+    return false;
+  }
+  return !(word.text === 'MERGE' && words[index + 1]?.text === 'JOIN');
+}
+
+function writesAnywhere(words: readonly Word[]): boolean {
+  return words.some((_, index) => writes(words, index));
+}
+
+/**
+ * Words that start a changing statement in T-SQL, where the next statement needs no `;`
+ * before it: `SELECT 1 DROP TABLE t` is two of them. All are reserved, so none can be the
+ * name of a column.
+ */
+const TSQL_CHANGES = new Set([
+  'ALTER',
+  'BACKUP',
+  'CHECKPOINT',
+  'CREATE',
+  'DBCC',
+  'DENY',
+  'DROP',
+  'EXEC',
+  'EXECUTE',
+  'GRANT',
+  'KILL',
+  'RECONFIGURE',
+  'RESTORE',
+  'REVERT',
+  'REVOKE',
+  'SETUSER',
+  'SHUTDOWN',
+  'TRIGGER',
+  'TRUNCATE',
+  'UPDATETEXT',
+  'WRITETEXT',
+]);
 
 /** Flux functions and packages that write points or alter a bucket. */
 const FLUX_WRITES = new Set(['TO', 'WRITE', 'DELETE', 'POST']);
@@ -105,7 +161,7 @@ const ACTING_PRAGMAS = new Set([
 function selectReads(words: readonly Word[], from: number): boolean {
   const own = words.slice(from);
   for (const [index, word] of own.entries()) {
-    if (WRITE_VERBS.has(word.text)) {
+    if (writes(own, index)) {
       return false;
     }
     if (word.text === 'INTO' && word.depth === (own[0]?.depth ?? 0)) {
@@ -223,6 +279,12 @@ export function isReadOnlyStatement(sql: string, syntax: SqlSyntax = syntaxOf())
     // A table opened from the tree is a SELECT the session turns into Cypher.
     return first.text === 'SELECT' ? selectReads(words, 0) : cypherReads(words);
   }
+  if (
+    syntax.batchSeparator &&
+    (writesAnywhere(words) || words.some((word) => TSQL_CHANGES.has(word.text)))
+  ) {
+    return false;
+  }
   switch (first.text) {
     case 'SELECT':
       return selectReads(words, 0);
@@ -268,7 +330,7 @@ export function isReadOnlyStatement(sql: string, syntax: SqlSyntax = syntaxOf())
       // START TRANSACTION READ WRITE asks for the very thing read-only forbids.
       return !words.some((word) => word.text === 'WRITE');
     case 'WITH': {
-      if (words.some((word) => WRITE_VERBS.has(word.text))) {
+      if (writesAnywhere(words)) {
         return false;
       }
       const verb = mainVerbIndex(words);
@@ -286,7 +348,8 @@ export function isReadOnlyStatement(sql: string, syntax: SqlSyntax = syntaxOf())
       return (
         !analyzed ||
         (verb !== -1 &&
-          !words.slice(verb).some((word) => WRITE_VERBS.has(word.text) || word.text === 'CREATE'))
+          !writesAnywhere(words.slice(verb)) &&
+          !words.slice(verb).some((word) => word.text === 'CREATE'))
       );
     }
     case 'SET':

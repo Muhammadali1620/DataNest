@@ -47,6 +47,14 @@ export class MysqlMetadata implements MetadataReader {
     );
   }
 
+  async currentScope(table: TableRef): Promise<ObjectScope> {
+    if (table.database !== undefined) {
+      return {};
+    }
+    const database = asText((await this.query('SELECT DATABASE()'))[0]?.[0]);
+    return database === undefined ? {} : { database };
+  }
+
   async listTables(scope: ObjectScope): Promise<TableInfo[]> {
     const rows = await this.query(
       // MariaDB lists its sequences here too; they are not tables.

@@ -237,6 +237,19 @@ describe('MongoDB documents page (V7.6)', () => {
     expect(copy).toHaveBeenCalledWith({ rows: [0, 1] });
   });
 
+  it('drops the ticks of documents another page replaced (V17.4)', async () => {
+    const host = await open(state());
+    await fireEvent.click(screen.getByLabelText('Select 1'));
+    await fireEvent.click(screen.getByLabelText('Select 2'));
+    expect(screen.queryByRole('button', { name: 'Delete (2)' })).not.toBeNull();
+    const rows = state().rows.map((row) => (row.index === 0 ? { ...row, id: '51' } : row));
+    host.emit('state', state({ skip: 50, rows }));
+    // The second row still shows the same document; the first is another one now.
+    await waitFor(() => {
+      expect(screen.queryByRole('button', { name: 'Delete (1)' })).not.toBeNull();
+    });
+  });
+
   it('ticks every document of the page from the header, and none again', async () => {
     const host = await open(state());
     const copy = vi.fn(() => ({}));

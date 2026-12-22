@@ -58,6 +58,8 @@ export interface ForeignKey {
   /** Referential actions as SQL words (`CASCADE`, `SET NULL`, …), where the reader knows them. */
   readonly onDelete?: string;
   readonly onUpdate?: string;
+  /** SQLite: checked at COMMIT rather than at once (DEFERRABLE INITIALLY DEFERRED). */
+  readonly deferred?: boolean;
 }
 
 /** Objects other than tables and views that a database can hold. */

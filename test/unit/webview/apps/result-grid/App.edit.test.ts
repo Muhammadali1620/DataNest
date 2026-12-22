@@ -173,6 +173,57 @@ describe('result grid editing', () => {
     expect(edits).not.toHaveBeenCalled();
   });
 
+  it('leaves NULL alone when nothing was typed (V17.4)', async () => {
+    const { edits } = await open();
+    await fireEvent.dblClick(cell(1, 1));
+    const input = await waitFor(() => {
+      const found = document.querySelector<HTMLInputElement>('input.editor');
+      if (found === null) {
+        throw new Error('no editor');
+      }
+      return found;
+    });
+    expect(input.value).toBe('');
+    await fireEvent.keyDown(input, { key: 'Enter' });
+    await waitFor(() => {
+      expect(document.querySelector('input.editor')).toBeNull();
+    });
+    expect(edits).not.toHaveBeenCalled();
+  });
+
+  it('writes an empty text when the user typed and erased', async () => {
+    const { edits } = await open();
+    await fireEvent.dblClick(cell(0, 1));
+    const input = await screen.findByDisplayValue('alice');
+    await fireEvent.input(input, { target: { value: '' } });
+    await fireEvent.keyDown(input, { key: 'Enter' });
+    await waitFor(() => {
+      expect(edits).toHaveBeenCalledWith(
+        expect.objectContaining({ input: { kind: 'text', text: '' } }),
+      );
+    });
+  });
+
+  it('edits a text with line breaks in its dialog, which keeps them (V17.4)', async () => {
+    const { host, served, edits, tab } = await open();
+    served.rows = [[1, 'line one\r\nline two', true, 'new'], ROWS[1] ?? []];
+    host.emit('state', { tabs: [{ ...tab, revision: 1 }], activeId: tab.id, running: false });
+    await waitFor(() => {
+      expect(cell(0, 1).textContent).toContain('line one');
+    });
+    await fireEvent.dblClick(cell(0, 1));
+    const area = await screen.findByTestId<HTMLTextAreaElement>('value-dialog-text');
+    expect(document.querySelector('input.editor')).toBeNull();
+    // A text area gives line feeds back; the value had Windows line ends.
+    await fireEvent.input(area, { target: { value: 'line one\nline 2' } });
+    await fireEvent.keyDown(area, { key: 'Enter', ctrlKey: true });
+    await waitFor(() => {
+      expect(edits).toHaveBeenCalledWith(
+        expect.objectContaining({ input: { kind: 'text', text: 'line one\r\nline 2' } }),
+      );
+    });
+  });
+
   it('keeps the editor open and says why when the host refuses', async () => {
     await open(EDITABLE_TAB, { ok: false, error: 'invalid-integer' });
     await fireEvent.dblClick(cell(0, 0));

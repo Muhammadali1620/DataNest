@@ -52,8 +52,8 @@ export function isTaggedValue(value: CellValue): value is TaggedCellValue {
   return typeof value === 'object' && value !== null;
 }
 
-/** Longest text a single cell may carry to the webview. */
-export const MAX_CELL_TEXT_LENGTH = 1_000_000;
+/** Longest text a single cell may carry to the webview; `wireValue` replaces a longer one. */
+export const MAX_CELL_TEXT_LENGTH = 64_000_000;
 
 const text = string({ maxLength: MAX_CELL_TEXT_LENGTH });
 
@@ -68,6 +68,22 @@ const taggedSchema: Schema<TaggedCellValue> = union(
     preview: text,
   }),
 );
+
+/**
+ * A cell the way it can cross to the page. JSON has no NaN and no infinity, so they travel
+ * as text; a text too long to send is announced by its size, like binary data, and can
+ * still be saved to a file.
+ */
+export function wireValue(value: CellValue): CellValue {
+  if (typeof value === 'number' && !Number.isFinite(value)) {
+    return { kind: 'decimal', text: String(value) };
+  }
+  const long =
+    typeof value === 'string' ? value : isTaggedValue(value) && 'text' in value ? value.text : '';
+  return long.length > MAX_CELL_TEXT_LENGTH
+    ? { kind: 'binary', size: long.length, preview: '' }
+    : value;
+}
 
 /** Validates a cell crossing the host ↔ webview boundary. */
 export const cellValueSchema: Schema<CellValue> = nullable(

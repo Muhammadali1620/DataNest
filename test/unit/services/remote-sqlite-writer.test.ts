@@ -333,6 +333,9 @@ describe.skipIf(!HAS_PYTHON)('RemoteSqliteWriter with a real SQLite', () => {
     it('goes on when the other program lets go within the wait', async () => {
       const writer = await open({ busyTimeoutMs: 5000 });
       const other = new DatabaseSync(file);
+      // The waiting helper looks at the file now and then, and holds it for a moment each
+      // time: a COMMIT that falls on one has to wait for it, not to fail.
+      other.exec('PRAGMA busy_timeout = 3000');
       other.exec('BEGIN IMMEDIATE');
       setTimeout(() => {
         other.exec('COMMIT');

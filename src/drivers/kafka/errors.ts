@@ -43,6 +43,7 @@ function protocolKind(type: string): DbErrorCode | undefined {
     case 'INVALID_RECORD':
       return 'syntax';
     case 'LEADER_NOT_AVAILABLE':
+    case 'NOT_LEADER_FOR_PARTITION':
     case 'NOT_LEADER_OR_FOLLOWER':
     case 'NOT_CONTROLLER':
     case 'COORDINATOR_NOT_AVAILABLE':

@@ -29,6 +29,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), ver
 - etcd and ZooKeeper with Watch on: saving and refreshing take the new revision, and the ACL editor stays open while other things change.
 - Redis, etcd and ZooKeeper: text you are typing is no longer lost when you set a TTL, a lease or rename the key.
 - Kafka and RabbitMQ: the details show the payload of the message that is chosen, and a message whose hex is not valid can no longer be sent with an older content.
+- Kafka: a topic made a moment ago, or one whose broker was restarted, opens after a short wait instead of failing with "This server is not the leader for that topic-partition".
 - Connection form: a hidden port or proxy no longer blocks saving a MongoDB or Redis connection.
 - Server monitor: switching between session and global settings while they load shows the chosen ones.
 - Chart tooltips are not cut off at the right edge; the headers of Kafka, RabbitMQ, MongoDB and the compare pages fit a narrow column.

@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { DbError } from '../../../../src/core/errors';
 import {
   brokersOf,
@@ -191,6 +191,64 @@ describe('topics', () => {
     // describeTopic did not fail with the broker's error here (the fake lists nothing), but
     // deleteTopic did: the client was renewed once.
     expect(cluster.adminConnected).toBeGreaterThanOrEqual(2);
+  });
+
+  describe('while the leader of a partition is being chosen', () => {
+    it('asks again with a client that looks the leader up, and lets that client go', async () => {
+      const cluster = new FakeKafka();
+      cluster.addTopic('new', 1);
+      cluster.append('new', 0, 'a');
+      const session = await open(cluster);
+      cluster.leaderless = 2;
+      expect((await session.describeTopic('new')).partitions[0]).toMatchObject({ high: '1' });
+      expect(cluster.adminConnected).toBe(3);
+      expect(cluster.adminDisconnected).toBe(2);
+      cluster.leaderless = 1;
+      expect([...(await session.offsetsForTime('new', 0))]).toEqual([[0, '0']]);
+      const stop = new AbortController();
+      stop.abort();
+      cluster.leaderless = 1;
+      await session.watchMessages(
+        { topic: 'new', partition: 0, signal: stop.signal },
+        () => undefined,
+      );
+      await session.close();
+      expect(cluster.adminDisconnected).toBe(cluster.adminConnected);
+    });
+
+    it('gives up after a few tries and says the server is busy', async () => {
+      const cluster = new FakeKafka();
+      cluster.addTopic('new', 1);
+      const session = await open(cluster);
+      cluster.leaderless = 99;
+      vi.useFakeTimers();
+      try {
+        const answer = expect(session.describeTopic('new')).rejects.toMatchObject({
+          code: 'busy',
+          driverCode: 'NOT_LEADER_FOR_PARTITION',
+        });
+        await vi.advanceTimersByTimeAsync(10_000);
+        await answer;
+      } finally {
+        vi.useRealTimers();
+      }
+      expect(99 - cluster.leaderless).toBe(5);
+      expect(cluster.adminDisconnected).toBe(4);
+    });
+
+    it('does not repeat a question that failed for another reason', async () => {
+      const cluster = new FakeKafka();
+      cluster.addTopic('new', 1);
+      const session = await open(cluster);
+      cluster.failures.set(
+        'fetchTopicOffsets',
+        kafkaJsError('KafkaJSProtocolError', 'no', { type: 'TOPIC_AUTHORIZATION_FAILED' }),
+      );
+      await expect(session.describeTopic('new')).rejects.toMatchObject({
+        code: 'permission-denied',
+      });
+      expect(cluster.adminConnected).toBe(1);
+    });
   });
 
   it('starts a fresh producer after a topic was deleted', async () => {

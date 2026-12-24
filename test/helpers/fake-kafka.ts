@@ -73,6 +73,8 @@ export class FakeKafka {
   }[] = [];
   /** Makes the next admin call of this name throw. */
   readonly failures = new Map<string, Error>();
+  /** How many questions about offsets meet a partition whose leader is not chosen yet. */
+  leaderless = 0;
   /** The access rules (kafkajs' numbers); empty at the start. */
   readonly acls: KafkaAclEntry[] = [];
   /** True: the cluster has no authorizer, and every ACL call says so. */
@@ -195,6 +197,17 @@ export class FakeKafka {
     }
   }
 
+  private askLeader(): void {
+    if (this.leaderless > 0) {
+      this.leaderless -= 1;
+      throw kafkaJsError(
+        'KafkaJSProtocolError',
+        'This server is not the leader for that topic-partition',
+        { type: 'NOT_LEADER_FOR_PARTITION' },
+      );
+    }
+  }
+
   private fail(name: string): void {
     this.adminCalls.push(name);
     const failure = this.failures.get(name);
@@ -247,6 +260,7 @@ export class FakeKafka {
       },
       fetchTopicOffsets: (topic) => {
         this.fail('fetchTopicOffsets');
+        this.askLeader();
         return Promise.resolve(
           this.partitionsOf(topic).map((part, index) => ({
             partition: index,
@@ -258,6 +272,7 @@ export class FakeKafka {
       },
       fetchTopicOffsetsByTimestamp: (topic, timestamp) => {
         this.fail('fetchTopicOffsetsByTimestamp');
+        this.askLeader();
         return Promise.resolve(
           this.partitionsOf(topic).map((part, index) => {
             const at = part.records.findIndex((record) => Number(record.timestamp) >= timestamp);

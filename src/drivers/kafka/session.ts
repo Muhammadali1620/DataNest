@@ -388,6 +388,16 @@ function bigintOf(text: string | undefined, fallback: bigint): bigint {
   return BigInt(text);
 }
 
+/** What a broker answers for a partition whose leader has just moved or is not chosen yet. */
+const LEADER_MOVED: ReadonlySet<string> = new Set([
+  'LEADER_NOT_AVAILABLE',
+  'NOT_LEADER_FOR_PARTITION',
+  'NOT_LEADER_OR_FOLLOWER',
+]);
+
+/** Pauses before each new question to the leaders; choosing one takes well under a second. */
+const LEADER_WAITS_MS = [200, 400, 800, 1600] as const;
+
 class ClientSession implements KafkaSession {
   server: KafkaServerInfo = { clusterId: '', brokers: 0 };
   private producer: KafkaProducerLike | undefined;
@@ -434,10 +444,7 @@ class ClientSession implements KafkaSession {
 
   async describeTopic(name: string): Promise<KafkaTopicDetails> {
     const [meta, offsets] = await this.run(async () =>
-      Promise.all([
-        this.admin.fetchTopicMetadata({ topics: [name] }),
-        this.admin.fetchTopicOffsets(name),
-      ]),
+      Promise.all([this.admin.fetchTopicMetadata({ topics: [name] }), this.offsetsOf(name)]),
     );
     const topic = meta.topics.find((one) => one.name === name);
     if (topic === undefined) {
@@ -460,7 +467,7 @@ class ClientSession implements KafkaSession {
   }
 
   async readMessages(request: KafkaReadRequest): Promise<readonly KafkaMessage[]> {
-    const offsets = await this.run(() => this.admin.fetchTopicOffsets(request.topic));
+    const offsets = await this.run(() => this.offsetsOf(request.topic));
     const range = offsets.find((one) => one.partition === request.partition);
     if (range === undefined) {
       throw new DbError(
@@ -554,7 +561,7 @@ class ClientSession implements KafkaSession {
     request: KafkaWatchRequest,
     onMessages: (messages: readonly KafkaMessage[]) => void,
   ): Promise<void> {
-    const offsets = await this.run(() => this.admin.fetchTopicOffsets(request.topic));
+    const offsets = await this.run(() => this.offsetsOf(request.topic));
     const range = offsets.find((one) => one.partition === request.partition);
     if (range === undefined) {
       throw new DbError(
@@ -627,7 +634,7 @@ class ClientSession implements KafkaSession {
     const [described, ranges, before] = await this.run(async () =>
       Promise.all([
         this.admin.describeGroups([groupId]),
-        this.admin.fetchTopicOffsets(topic),
+        this.offsetsOf(topic),
         this.admin.fetchOffsets({ groupId, topics: [topic] }),
       ]),
     );
@@ -694,7 +701,9 @@ class ClientSession implements KafkaSession {
   }
 
   async offsetsForTime(topic: string, timestamp: number): Promise<ReadonlyMap<number, string>> {
-    const found = await this.run(() => this.admin.fetchTopicOffsetsByTimestamp(topic, timestamp));
+    const found = await this.run(() =>
+      this.whileLed((admin) => admin.fetchTopicOffsetsByTimestamp(topic, timestamp)),
+    );
     return new Map(found.map((one) => [one.partition, one.offset]));
   }
 
@@ -716,7 +725,7 @@ class ClientSession implements KafkaSession {
     const committed = await this.run(() => this.admin.fetchOffsets({ groupId }));
     const lags: KafkaLag[] = [];
     for (const topic of committed) {
-      const ends = await this.run(() => this.admin.fetchTopicOffsets(topic.topic));
+      const ends = await this.run(() => this.offsetsOf(topic.topic));
       for (const one of topic.partitions) {
         const range = ends.find((end) => end.partition === one.partition);
         const high = BigInt(range?.high ?? '0');
@@ -968,6 +977,36 @@ class ClientSession implements KafkaSession {
     this.producer = undefined;
     this.producerOpening = undefined;
     await producer?.disconnect().catch(() => undefined);
+  }
+
+  /** The first and last offsets of every partition of a topic. */
+  private offsetsOf(topic: string): ReturnType<KafkaAdminLike['fetchTopicOffsets']> {
+    return this.whileLed((admin) => admin.fetchTopicOffsets(topic));
+  }
+
+  /**
+   * Asks the leaders of a topic's partitions, and again a few times while one is being chosen:
+   * a topic made a moment ago, or a broker that was restarted. kafkajs calls the refusal
+   * retriable but does not retry it here, and its client goes on asking the old leader for
+   * minutes, so each new try has a client of its own that looks the leaders up.
+   */
+  private async whileLed<T>(ask: (admin: KafkaAdminLike) => Promise<T>): Promise<T> {
+    for (let attempt = 0; ; attempt++) {
+      const own = attempt === 0 ? undefined : this.client.admin();
+      try {
+        await own?.connect();
+        return await ask(own ?? this.admin);
+      } catch (error) {
+        const wait = LEADER_WAITS_MS[attempt];
+        const moved = LEADER_MOVED.has(String(kafkaFailure(error).driverCode));
+        if (!moved || wait === undefined || this.closed) {
+          throw error;
+        }
+        await new Promise((resolve) => setTimeout(resolve, wait));
+      } finally {
+        await own?.disconnect().catch(() => undefined);
+      }
+    }
   }
 
   /** Runs a client call; whatever it throws becomes a DbError. */

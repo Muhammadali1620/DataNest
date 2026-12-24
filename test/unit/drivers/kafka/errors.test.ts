@@ -24,6 +24,7 @@ describe('kafkaFailure', () => {
     ['INVALID_REPLICATION_FACTOR', 'syntax'],
     ['MESSAGE_TOO_LARGE', 'syntax'],
     ['LEADER_NOT_AVAILABLE', 'busy'],
+    ['NOT_LEADER_FOR_PARTITION', 'busy'],
     ['NOT_CONTROLLER', 'busy'],
   ] as const)('reads the broker’s %s as %s', (type, code) => {
     const error = kafkaFailure(kafkaJsError('KafkaJSProtocolError', 'x', { type }));

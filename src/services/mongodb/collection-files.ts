@@ -15,11 +15,17 @@ import { msg } from '../../core/user-message';
 import { bool, doc, type MongoDocument, type MongoValue, str } from '../../core/mongo/value';
 import type { MongoSession } from '../../drivers/mongo-driver';
 import type { TextSink } from '../file-sink';
+import { bsonSize } from './bson-size';
 
 /** Documents read from the server at a time. */
 const READ_BATCH = 500;
 /** Documents sent in one insert. */
 export const INSERT_BATCH = 500;
+/**
+ * Bytes of documents sent in one insert. They travel inside the command, which the server
+ * takes up to 16 MB of; a document larger than this goes alone.
+ */
+export const INSERT_BATCH_BYTES = 12 * 1024 * 1024;
 /** A JSON array is read whole: larger files must have one document per line. */
 export const MAX_ARRAY_FILE_CHARS = 64 * 1024 * 1024;
 /** Problems listed in a report; past that only counted. */
@@ -121,6 +127,7 @@ export async function importCollection(request: ImportRequest): Promise<ImportRe
     }
   };
   let pending: Pending[] = [];
+  let pendingBytes = 0;
 
   const flush = async (): Promise<void> => {
     if (pending.length === 0) {
@@ -128,6 +135,7 @@ export async function importCollection(request: ImportRequest): Promise<ImportRe
     }
     const batch = pending;
     pending = [];
+    pendingBytes = 0;
     const reply = await request.session.command(
       request.database,
       doc([
@@ -165,8 +173,9 @@ export async function importCollection(request: ImportRequest): Promise<ImportRe
       state.stopped = request.mode === 'stop';
       return;
     }
+    let document: MongoDocument;
     try {
-      pending.push({ line, document: fromEjsonDocument(value) });
+      document = fromEjsonDocument(value);
     } catch (error) {
       if (!(error instanceof EjsonError)) {
         throw error;
@@ -175,6 +184,16 @@ export async function importCollection(request: ImportRequest): Promise<ImportRe
       state.stopped = request.mode === 'stop';
       return;
     }
+    const bytes = bsonSize(document);
+    if (pendingBytes + bytes > INSERT_BATCH_BYTES) {
+      await flush();
+      if (state.stopped) {
+        // The server refused one of those before it: this one must not go in after all.
+        return;
+      }
+    }
+    pending.push({ line, document });
+    pendingBytes += bytes;
     if (pending.length >= INSERT_BATCH) {
       await flush();
     }

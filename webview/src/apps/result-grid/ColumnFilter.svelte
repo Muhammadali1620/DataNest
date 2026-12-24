@@ -6,6 +6,7 @@
   import type { Translate } from '../../lib/i18n';
   import { FILTER_OPERATORS, type FilterOperator, needsValue } from '../../../../src/shared/table-filter';
   import { conditionFor, type DistinctValues, listedValue } from './column-filter';
+  import { topLayer } from '../../lib/top-layer';
 
   interface Props {
     columnName: string;
@@ -71,6 +72,7 @@
 />
 
 <div
+  use:topLayer
   class="col-filter fade-in"
   role="dialog"
   aria-label={t('colfilter.title', columnName)}

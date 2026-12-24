@@ -2,10 +2,12 @@
 // dialect and values become dialect literals, so user text never lands in a
 // statement unescaped. The one exception is the hand-written WHERE: it is the
 // user's own SQL on the user's own connection, so it is checked only for being a
-// single expression (no `;`) and otherwise passed through.
+// single expression (no `;`) and tidied (`where-text.ts`: the case of names, forgotten
+// quotes), nothing more.
 
 import { DbError } from '../core/errors';
 import { syntaxOf, tokenize } from '../core/sql/tokenizer';
+import { tidyWhere } from '../core/sql/where-text';
 import type { Dialect } from '../drivers/driver';
 import type { DriverId } from '../shared/connection';
 import {
@@ -31,8 +33,20 @@ export function escapeLike(text: string): string {
   return text.replace(/[!%_]/g, (char) => `!${char}`);
 }
 
-/** Column types by name, for the dialects that write a value by the type it is compared with. */
+/** Column types by name: for values written by type, and for the names in a typed WHERE. */
 export type ColumnTypes = ReadonlyMap<string, string>;
+
+/** A typed value as the dialect compares it with this column. */
+function literalFor(
+  dialect: Dialect,
+  value: string,
+  column: string | undefined,
+  types: ColumnTypes | undefined,
+): string {
+  return dialect.comparisonLiteral === undefined
+    ? dialect.literal(value)
+    : dialect.comparisonLiteral(value, column === undefined ? undefined : types?.get(column));
+}
 
 function conditionSql(
   dialect: Dialect,
@@ -47,11 +61,7 @@ function conditionSql(
   }
   const comparison = COMPARISONS[operator];
   if (comparison !== undefined) {
-    const literal =
-      dialect.comparisonLiteral === undefined
-        ? dialect.literal(value)
-        : dialect.comparisonLiteral(value, types?.get(condition.column));
-    return `${column} ${comparison} ${literal}`;
+    return `${column} ${comparison} ${literalFor(dialect, value, condition.column, types)}`;
   }
   const escaped = escapeLike(value);
   const pattern =
@@ -108,14 +118,19 @@ export function buildWhere(
           `(${groups.map((group) => (group.length > 1 ? `(${group.join(' AND ')})` : group[0])).join(' OR ')})`,
         ]
       : (groups[0] ?? []);
-  const where = (filter.where ?? '').trim();
+  const where = tidyWhere(filter.where ?? '', driver, {
+    columns: [...(types?.keys() ?? [])],
+    quote: (name) => dialect.quoteIdentifier(name),
+    literal: (value, column) => literalFor(dialect, value, column, types),
+  });
   if (where !== '') {
     checkWhere(where, driver);
     // CQL has no parentheses around conditions: the text goes in as it is, and the line break
     // after it keeps a `--` comment of its own from reaching what follows.
     alternatives.push(driver === 'cassandra' ? `${where}\n` : `(\n${where}\n)`);
   }
-  return alternatives.join(' AND ');
+  // A typed WHERE may come out empty (`;`, or the word itself while it is being typed).
+  return alternatives.length === 0 ? undefined : alternatives.join(' AND ');
 }
 
 export interface TableSort {

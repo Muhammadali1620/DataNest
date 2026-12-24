@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { formatPretty, formatValue } from '../../../../src/core/mongo/shell-format';
 import {
   lineAndColumn,
@@ -162,6 +162,46 @@ describe('parseValue: constructors (V7.5)', () => {
     ],
   ])('reads %s', (text, value) => {
     expect(parseValue(text)).toEqual(value);
+  });
+
+  describe('a date without a zone, away from Greenwich', () => {
+    beforeEach(() => {
+      vi.stubEnv('TZ', 'Asia/Tashkent');
+    });
+
+    const noon = String(Date.UTC(2026, 9, 29, 12));
+
+    it.each([
+      'ISODate("2026-10-29T12:00:00")',
+      'ISODate("2026-10-29 12:00:00")',
+      'ISODate("2026-10-29T12:00")',
+      'ISODate("2026-10-29T12:00:00.000")',
+      'new ISODate("2026-10-29T12:00:00")',
+    ])('is UTC in %s, as the shell reads it', (text) => {
+      expect(parseValue(text)).toEqual({ type: 'date', value: noon });
+    });
+
+    it('is local time in new Date(…), as JavaScript reads it', () => {
+      const local = { type: 'date', value: String(Date.UTC(2026, 9, 29, 7)) };
+      expect(parseValue('new Date("2026-10-29T12:00:00")')).toEqual(local);
+      expect(parseValue('Date("2026-10-29T12:00:00")')).toEqual(local);
+    });
+
+    it('is midnight UTC for a day alone, in both', () => {
+      const day = { type: 'date', value: String(Date.UTC(2026, 9, 29)) };
+      expect(parseValue('ISODate("2026-10-29")')).toEqual(day);
+      expect(parseValue('new Date("2026-10-29")')).toEqual(day);
+    });
+
+    it('keeps the zone that is written', () => {
+      for (const text of ['2026-10-29T12:00:00Z', '2026-10-29T15:00:00+03:00']) {
+        expect(parseValue(`ISODate("${text}")`)).toEqual({ type: 'date', value: noon });
+      }
+      expect(parseValue('ISODate("2026-10-29T07:00:00-05:00")')).toEqual({
+        type: 'date',
+        value: noon,
+      });
+    });
   });
 
   it('makes a new ObjectId and the current date when called without arguments', () => {

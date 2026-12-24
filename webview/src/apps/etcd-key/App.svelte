@@ -10,6 +10,7 @@
   import Icon from '../../components/Icon.svelte';
   import IconButton from '../../components/IconButton.svelte';
   import type { Translate } from '../../lib/i18n';
+  import { sameBytes } from '../redis-key/key-view';
   import ValueEditor from '../redis-key/ValueEditor.svelte';
   import { clock, clockTime, parseLeaseId, parseSeconds, secondsLeft, toneOf } from './lease-view';
 
@@ -23,8 +24,10 @@
   let keyState = $state<EtcdKeyState | undefined>(undefined);
   let busy = $state(false);
   let error = $state<string | undefined>(undefined);
-  /** What the user typed in the value box; undefined while it is as the server has it. */
+  /** What the user typed in the value box, as a value; undefined while its hex does not parse. */
   let draft = $state<RedisValue | undefined>(undefined);
+  /** The user typed in the value box: no state but the answer to a save or a refresh replaces it. */
+  let edited = $state(false);
   let ttlText = $state('');
   let leaseText = $state('');
   /** When the state arrived, so the lease counts down between reads. */
@@ -34,6 +37,12 @@
   let version = $state(0);
   /** The revision the value box was filled at: a save is checked against it, not a later read. */
   let readRevision = $state('0');
+  /** The value the box was filled with. */
+  let readValue: RedisValue | undefined;
+  /** The user asked to read again: the next state replaces what is typed. */
+  let takeServer = false;
+  /** A save is on its way: its own new revision is not a change by someone else. */
+  let saving = $state(false);
   let watchPrefix = $state(false);
 
   const left = $derived(
@@ -44,7 +53,7 @@
   const tone = $derived(left === undefined ? undefined : toneOf(left));
   /** The key moved on while the user was typing: the text stays, the save will ask. */
   const stale = $derived(
-    draft !== undefined && keyState !== undefined && keyState.modRevision !== readRevision,
+    edited && !saving && keyState?.exists === true && keyState.modRevision !== readRevision,
   );
   /** The changes the watch saw, newest first. */
   const changes = $derived([...(keyState?.events ?? [])].reverse());
@@ -55,13 +64,18 @@
       receivedAt = Date.now();
       now = receivedAt;
       // A refused save keeps the user's text in the box: only a fresh read replaces it.
-      // A change seen by the watch does not erase what the user is typing either.
-      const keepDraft = next.conflict === true || (next.watching === true && draft !== undefined);
-      if (!keepDraft) {
-        version += 1;
-        draft = undefined;
-        readRevision = next.modRevision;
+      // Nothing else erases what the user is typing either: the watch, a lease, a renewal.
+      if (next.conflict === true) {
+        return;
       }
+      if (edited && !takeServer) {
+        // Changed around the same value: nothing the user has not seen would be lost by a save.
+        if (sameBytes(next.value, readValue)) {
+          readRevision = next.modRevision;
+        }
+        return;
+      }
+      fill(next);
     });
     const timer = setInterval(() => {
       now = Date.now();
@@ -89,19 +103,76 @@
     }
   }
 
+  /** The value box starts over from what the server has. */
+  function fill(next: EtcdKeyState): void {
+    version += 1;
+    draft = undefined;
+    edited = false;
+    readValue = next.value;
+    readRevision = next.modRevision;
+  }
+
+  /** What the user asked to read replaces what is in the box. */
+  function refresh(): void {
+    void run(async () => {
+      takeServer = true;
+      try {
+        await rpc.request('refresh', {});
+      } finally {
+        takeServer = false;
+      }
+    });
+  }
+
+  function store(value: RedisValue, modRevision: string, overwrite = false): void {
+    void run(async () => {
+      saving = true;
+      try {
+        const { saved } = await rpc.request('save', {
+          value,
+          modRevision,
+          ...(overwrite ? { overwrite: true } : {}),
+        });
+        if (saved) {
+          settle(value);
+        }
+      } finally {
+        saving = false;
+      }
+    });
+  }
+
+  function deleteKey(): void {
+    void run(async () => {
+      const { deleted } = await rpc.request('deleteKey', {});
+      if (deleted) {
+        // The text for a key the user removed is not kept for a new one.
+        draft = undefined;
+        edited = false;
+      }
+    });
+  }
+
+  /** The value is saved, and the state after it is here: the box shows it, unless the user typed on. */
+  function settle(value: RedisValue): void {
+    const state = keyState;
+    if (state === undefined) {
+      return;
+    }
+    if (!edited || sameBytes(draft, value)) {
+      fill(state);
+    } else if (sameBytes(state.value, value)) {
+      readValue = value;
+      readRevision = state.modRevision;
+    }
+  }
+
   function save(overwrite: boolean): void {
     const state = keyState;
     const value = draft ?? state?.value;
-    if (state === undefined || value === undefined) {
-      return;
+    if (state !== undefined && value !== undefined) {
+      store(value, overwrite ? state.modRevision : readRevision, overwrite);
     }
-    void run(() =>
-      rpc.request('save', {
-        value,
-        modRevision: overwrite ? state.modRevision : readRevision,
-        ...(overwrite ? { overwrite: true } : {}),
-      }),
-    );
   }
 </script>
 
@@ -147,14 +218,14 @@
           icon="refresh"
           label={t('redis.refresh')}
           disabled={busy}
-          onclick={() => void run(() => rpc.request('refresh', {}))}
+          onclick={refresh}
         />
         {#if keyState.exists && !keyState.readOnly}
           <IconButton
             icon="trash"
             label={t('redis.deleteKey')}
             disabled={busy}
-            onclick={() => void run(() => rpc.request('deleteKey', {}))}
+            onclick={deleteKey}
           />
         {/if}
       </div>
@@ -179,7 +250,7 @@
             type="button"
             class="button secondary"
             disabled={busy}
-            onclick={() => void run(() => rpc.request('refresh', {}))}>{t('etcd.loadServer')}</button
+            onclick={refresh}>{t('etcd.loadServer')}</button
           >
           {#if !keyState.readOnly}
             <button type="button" class="button" disabled={busy} onclick={() => { save(true); }}
@@ -235,7 +306,7 @@
         <span class="empty-icon"><Icon name="circle-slash" size={24} /></span>
         <p class="empty-title" data-testid="gone">{t('etcd.gone')}</p>
         <div class="empty-actions">
-          <button type="button" class="button secondary" disabled={busy} onclick={() => void run(() => rpc.request('refresh', {}))}
+          <button type="button" class="button secondary" disabled={busy} onclick={refresh}
             ><Icon name="refresh" />{t('redis.refresh')}</button
           >
           {#if !keyState.readOnly}
@@ -243,8 +314,9 @@
               type="button"
               class="button"
               disabled={busy}
-              onclick={() =>
-                void run(() => rpc.request('save', { value: draft ?? { text: '' }, modRevision: '0' }))}
+              onclick={() => {
+                store(draft ?? { text: '' }, '0');
+              }}
               ><Icon name="add" />{t('etcd.create')}</button
             >
           {/if}
@@ -354,19 +426,20 @@
         <div class="string">
           {#key version}
             <ValueEditor
-              value={keyState.value}
+              value={draft ?? keyState.value}
               label={t('redis.value')}
               rows={12}
               grow
               readonly={keyState.readOnly}
               {t}
               onchange={(value: RedisValue | undefined) => {
+                edited = true;
                 draft = value;
               }}
             />
           {/key}
         </div>
-        {#if !keyState.readOnly && keyState.value.truncated !== true}
+        {#if !keyState.readOnly && (edited || keyState.value.truncated !== true)}
           <footer class="actions">
             <button
               type="button"

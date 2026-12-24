@@ -33,7 +33,8 @@ export const MAX_REPORTED_PROBLEMS = 100;
 /** Bytes in the file: text when it is UTF-8, else base64. */
 export type FileBytes = string | { readonly b64: string };
 
-const FATAL = new TextDecoder('utf-8', { fatal: true });
+// A byte order mark is part of the value: dropped, the key would come back three bytes short.
+const FATAL = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 const ENCODER = new TextEncoder();
 
 export function encodeBytes(bytes: Uint8Array): FileBytes {

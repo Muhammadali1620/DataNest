@@ -189,3 +189,125 @@ describe('result grid "Copy as"', () => {
     expect(screen.queryByTestId('copy-as')).toBeNull();
   });
 });
+
+describe('cells picked here and there (V18.2)', () => {
+  const picked = (): string[] =>
+    screen
+      .queryAllByRole('gridcell')
+      .filter((item) => item.getAttribute('aria-selected') === 'true')
+      .map((item) => item.textContent.trim());
+
+  /** Clicks cells one after another, the later ones with Ctrl held. */
+  async function pick(...cells: [number, number][]): Promise<void> {
+    for (const [index, [row, column]] of cells.entries()) {
+      await fireEvent.pointerDown(cell(row, column), { button: 0, ctrlKey: index > 0 });
+      await fireEvent.pointerUp(window);
+    }
+  }
+
+  it('adds cells with Ctrl, takes them out again, and starts over on a plain click', async () => {
+    await open();
+    await pick([0, 1], [2, 1], [1, 2]);
+    expect(picked()).toEqual(['a', 'y', 'c']);
+    await fireEvent.pointerDown(cell(2, 1), { button: 0, ctrlKey: true });
+    expect(picked()).toEqual(['a', 'y']);
+    // The button is still down after taking a cell out: moving on must not select.
+    await fireEvent.pointerEnter(cell(2, 2));
+    expect(picked()).toEqual(['a', 'y']);
+    await fireEvent.pointerDown(cell(0, 0), { button: 0 });
+    expect(picked()).toEqual(['1']);
+  });
+
+  it('drags a second rectangle with Ctrl and keeps the first', async () => {
+    await open();
+    await pick([0, 0]);
+    await fireEvent.pointerDown(cell(1, 1), { button: 0, ctrlKey: true });
+    await fireEvent.pointerEnter(cell(2, 2));
+    await fireEvent.pointerUp(window);
+    expect(picked()).toEqual(['1', 'b', 'y', 'c', 'z']);
+  });
+
+  it('copies the values of one column one per line, and says how many', async () => {
+    const { host } = await open();
+    const copied = vi.fn();
+    host.on('copyText', copied);
+    await pick([0, 1], [2, 1]);
+    await fireEvent.keyDown(screen.getByTestId('grid'), { key: 'c', ctrlKey: true });
+    await waitFor(() => {
+      expect(copied).toHaveBeenCalledWith({ text: 'a\r\nc' });
+    });
+    expect((await screen.findByTestId('copy-note')).textContent).toContain('Copied cells: 2');
+  });
+
+  it('keeps the places of scattered cells, blank between them', async () => {
+    const { host } = await open();
+    const copied = vi.fn();
+    host.on('copyText', copied);
+    await pick([0, 0], [1, 2]);
+    await fireEvent.keyDown(screen.getByTestId('grid'), { key: 'c', ctrlKey: true });
+    await waitFor(() => {
+      expect(copied).toHaveBeenCalledWith({ text: '1\t\r\n\ty' });
+    });
+  });
+
+  it('sends the blocks with "Copy as"', async () => {
+    const { copy } = await open();
+    await pick([0, 1], [2, 1]);
+    await chooseFromMenu('copy-as', 'JSON');
+    await waitFor(() => {
+      expect(copy).toHaveBeenCalledWith({
+        resultId: 'result-1',
+        format: 'json',
+        top: 0,
+        bottom: 2,
+        columns: [1],
+        blocks: [
+          { top: 0, bottom: 0, columns: [1] },
+          { top: 2, bottom: 2, columns: [1] },
+        ],
+      });
+    });
+  });
+
+  it('keeps the blocks on a right click inside them, and drops them outside', async () => {
+    await open();
+    await pick([0, 1], [2, 1]);
+    await fireEvent.contextMenu(cell(0, 1));
+    expect(picked()).toEqual(['a', 'c']);
+    await fireEvent.keyDown(screen.getByTestId('context-menu'), { key: 'Escape' });
+    await fireEvent.contextMenu(cell(1, 0));
+    expect(picked()).toEqual(['2']);
+  });
+
+  it('drops the blocks on an arrow key and on Ctrl+A', async () => {
+    await open();
+    await pick([0, 0], [1, 1]);
+    await fireEvent.keyDown(screen.getByTestId('grid'), { key: 'ArrowDown' });
+    expect(picked()).toEqual(['c']);
+    await fireEvent.keyDown(screen.getByTestId('grid'), { key: 'a', ctrlKey: true });
+    expect(picked()).toHaveLength(9);
+  });
+});
+
+describe('a drag past the edge of the grid (V18.2)', () => {
+  it('scrolls after the pointer and goes on selecting until the button is up', async () => {
+    await open();
+    const grid = screen.getByTestId('grid');
+    const box = { x: 0, y: 0, left: 0, top: 0, right: 800, bottom: 100, width: 800, height: 100 };
+    vi.spyOn(grid, 'getBoundingClientRect').mockReturnValue(box as DOMRect);
+    await fireEvent.pointerDown(cell(0, 0), { button: 0 });
+    /** A plain mouse event: jsdom's pointer events carry no pressed buttons. */
+    const move = (clientY: number, buttons: number): Promise<boolean> =>
+      fireEvent(window, new MouseEvent('pointermove', { clientX: 100, clientY, buttons }));
+    await move(5000, 1);
+    await waitFor(() => {
+      expect(cell(2, 0).getAttribute('aria-selected')).toBe('true');
+    });
+    expect(grid.scrollTop).toBeGreaterThan(0);
+    // Let go outside the window: the next move carries no button and ends the drag.
+    await move(5000, 0);
+    const reached = grid.scrollTop;
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(grid.scrollTop).toBe(reached);
+  });
+});

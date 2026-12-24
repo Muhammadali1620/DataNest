@@ -1,7 +1,9 @@
 // ALTER TABLE for SQLite. Renames, new nullable columns and plain indexes change in
 // place; anything else (types, keys, order, dropped columns) rebuilds the table the
 // way the SQLite documentation describes: a new table, the rows copied over, the
-// old one dropped, the new one renamed, its indexes and triggers created again.
+// old one dropped, the new one renamed, its indexes and triggers created again. Columns are
+// renamed last, in place: SQLite then rewrites checks, triggers and views itself, and knows
+// a column of this table from one of the same name in another.
 
 import { DbError } from '../../core/errors';
 import { unquote } from '../../core/sql/completion-context';
@@ -34,30 +36,6 @@ function addsInPlace(column: ColumnDesign): boolean {
   return column.nullable || (value !== '' && value.toLowerCase() !== 'null');
 }
 
-/**
- * Rewrites the column names an index or trigger refers to, the way SQLite itself
- * does on RENAME COLUMN. Strings and comments are separate tokens, so a word inside
- * them is never touched.
- */
-export function renameColumnsIn(sql: string, renames: ReadonlyMap<string, string>): string {
-  if (renames.size === 0) {
-    return sql;
-  }
-  let out = '';
-  let from = 0;
-  for (const token of tokenize(sql, syntaxOf('sqlite'))) {
-    if (token.kind !== 'word' && token.kind !== 'quoted-identifier') {
-      continue;
-    }
-    const renamed = renames.get(unquote(textOf(sql, token)).toLowerCase());
-    if (renamed !== undefined) {
-      out += sql.slice(from, token.start) + quoteIdentifier(renamed);
-      from = token.end;
-    }
-  }
-  return out + sql.slice(from);
-}
-
 /** Lower-cased names of the identifiers an expression mentions. */
 function wordsIn(sql: string): Set<string> {
   const found = new Set<string>();
@@ -70,13 +48,12 @@ function wordsIn(sql: string): Set<string> {
 }
 
 /**
- * The CHECKs a rebuild writes back: each one with its new column names, or left out
- * (with a comment for the preview) when it reads a column the change drops.
+ * The CHECKs a rebuild writes back: each one as it was, or left out (with a comment for
+ * the preview) when it reads a column the change drops.
  */
 function carriedChecks(
   background: TableBackground,
   dropped: ReadonlySet<string>,
-  renames: ReadonlyMap<string, string>,
 ): { constraints: string[]; comments: string[] } {
   const constraints: string[] = [];
   const comments: string[] = [];
@@ -88,11 +65,10 @@ function carriedChecks(
       comments.push(`-- CHECK ${label} is dropped with the column ${gone}`);
       continue;
     }
-    const expression = renameColumnsIn(check.expression, renames);
     constraints.push(
       isUnnamedSqliteCheck(check.name)
-        ? `CHECK ${expression}`
-        : `CONSTRAINT ${quoteIdentifier(check.name)} CHECK ${expression}`,
+        ? `CHECK ${check.expression}`
+        : `CONSTRAINT ${quoteIdentifier(check.name)} CHECK ${check.expression}`,
     );
   }
   return { constraints, comments };
@@ -188,6 +164,66 @@ function inPlace(table: TableRef, after: TableDesign, diff: TableDiff): AlterPla
   return { statements, notes: [], recovery: ['ROLLBACK'] };
 }
 
+/** A new column that takes the name a renamed one gives up waits under this suffix. */
+const WAITING_SUFFIX = '__datanest_new';
+
+interface Interim {
+  /** The design while the table is rebuilt: columns that exist keep their old names. */
+  readonly design: TableDesign;
+  /** The renames that finish it, in the order to run them. */
+  readonly renames: readonly { readonly from: string; readonly to: string }[];
+}
+
+/**
+ * The table as it is rebuilt, before its columns are renamed. The checks and triggers that
+ * come back as text speak of the old names, so they must find them.
+ */
+function interimOf(table: TableRef, before: TableDesign, after: TableDesign): Interim {
+  const same = (a: string, b: string): boolean => a.toLowerCase() === b.toLowerCase();
+  const oldNames = new Map(
+    before.columns.map((column) => [column.id, column.original ?? column.name]),
+  );
+  const isOld = (name: string): boolean => [...oldNames.values()].some((old) => same(old, name));
+  const renames: { from: string; to: string }[] = [];
+  const waiting: { from: string; to: string }[] = [];
+  const givenUp = after.columns.flatMap((column) => {
+    const old = oldNames.get(column.id);
+    return old === undefined || old === column.name.trim() ? [] : [old];
+  });
+  const columns = after.columns.map((column) => {
+    const name = column.name.trim();
+    const old = oldNames.get(column.id);
+    if (old === undefined) {
+      if (!givenUp.some((given) => same(given, name))) {
+        return column;
+      }
+      const from = `${name}${WAITING_SUFFIX}`;
+      waiting.push({ from, to: name });
+      return { ...column, name: from };
+    }
+    if (old !== name) {
+      renames.push({ from: old, to: name });
+    }
+    return { ...column, name: old };
+  });
+  const all = [...renames, ...waiting];
+  // A key into the table itself names columns too; an old name there already fits.
+  const target = (name: string): string =>
+    isOld(name.trim()) ? name : (all.find(({ to }) => same(to, name.trim()))?.from ?? name);
+  return {
+    design: {
+      ...after,
+      columns,
+      foreignKeys: after.foreignKeys.map((key) =>
+        same(key.targetTable.trim(), table.name)
+          ? { ...key, targetColumns: key.targetColumns.map(target) }
+          : key,
+      ),
+    },
+    renames: all,
+  };
+}
+
 function rebuild(
   table: TableRef,
   before: TableDesign,
@@ -208,22 +244,15 @@ function rebuild(
   const scope = table.database === undefined ? {} : { database: table.database };
   const target = quoteTable({ ...scope, name: old });
   const keptIds = new Set(before.columns.map((column) => column.id));
-  const kept = after.columns.filter((column) => keptIds.has(column.id));
-  const renamed = diff.changed.filter((change) => change.renamed);
-  // What the designer does not edit comes back as it was written, with new column names.
-  const names = new Map(
-    renamed.map((change) => [
-      (change.before.original ?? change.before.name).toLowerCase(),
-      change.after.name.trim(),
-    ]),
-  );
+  const interim = interimOf(table, before, after);
+  const kept = interim.design.columns.filter((column) => keptIds.has(column.id));
   const dropped = new Set(
     diff.dropped.map((column) => (column.original ?? column.name).trim().toLowerCase()),
   );
-  const carried = carriedChecks(background, dropped, names);
+  const carried = carriedChecks(background, dropped);
   const [create] = sqliteCreateTable(
     { ...scope, name: temporary },
-    { ...after, name: temporary, indexes: [] },
+    { ...interim.design, name: temporary, indexes: [] },
     {
       constraints: carried.constraints,
       collations: collationsById(before, background),
@@ -237,11 +266,6 @@ function rebuild(
     // Without this, dropping the old table would cascade into other tables' rows.
     'PRAGMA foreign_keys = OFF',
     'BEGIN',
-    // Renaming in place first lets SQLite carry the new names into views and triggers.
-    ...renamed.map(
-      (change) =>
-        `ALTER TABLE ${target} RENAME COLUMN ${quoteIdentifier(change.before.original ?? change.before.name)} TO ${quoteIdentifier(change.after.name.trim())}`,
-    ),
     // Views that read the table must survive the moment it does not exist.
     'PRAGMA legacy_alter_table = ON',
     create ?? '',
@@ -260,10 +284,10 @@ function rebuild(
     `ALTER TABLE ${quoteTable({ ...scope, name: temporary })} RENAME TO ${quoteIdentifier(old)}`,
     'PRAGMA legacy_alter_table = OFF',
   );
-  for (const index of after.indexes) {
+  for (const index of interim.design.indexes) {
     statements.push(
       createIndexSql(
-        after,
+        interim.design,
         index,
         quoteIdentifier,
         quoteIdentifier(old),
@@ -271,7 +295,15 @@ function rebuild(
       ),
     );
   }
-  statements.push(...background.rebuildSql.map((sql) => renameColumnsIn(sql, names)));
+  // What the designer does not edit comes back as it was written, with the old names; the
+  // renames that follow carry the new ones into it, and into views and other triggers.
+  statements.push(
+    ...background.rebuildSql,
+    ...interim.renames.map(
+      ({ from, to }) =>
+        `ALTER TABLE ${target} RENAME COLUMN ${quoteIdentifier(from)} TO ${quoteIdentifier(to)}`,
+    ),
+  );
   if (diff.renamed) {
     statements.push(`ALTER TABLE ${target} RENAME TO ${quoteIdentifier(after.name.trim())}`);
   }

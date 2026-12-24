@@ -43,18 +43,28 @@ const COMMENT_TARGETS: Readonly<Partial<Record<string, string>>> = {
   f: 'FOREIGN TABLE',
 };
 
+/**
+ * `name='value', …` of a view's own options: `security_invoker`, `security_barrier`, the
+ * check option. pg_get_viewdef leaves them out, and CREATE OR REPLACE VIEW without them
+ * takes them away, which can open rows that row-level security hides.
+ */
+const VIEW_OPTIONS = `(SELECT string_agg(quote_ident(o.option_name) || '=' || quote_literal(o.option_value), ', ')
+             FROM pg_options_to_table(c.reloptions) o)`;
+
 /** Tables, views and materialized views: what `pg_class` says decides the frame. */
 async function relationDefinition(
   read: PgRowReader,
   schema: string,
   name: string,
 ): Promise<string[]> {
+  // CockroachDB keeps no such options and has no function to read them.
+  const viewOptions = read.server?.flavor === 'cockroach' ? 'NULL' : VIEW_OPTIONS;
   const rows = await read(
     `SELECT c.oid::text, c.relkind::text, c.relpersistence::text,
             obj_description(c.oid, 'pg_class'),
             CASE WHEN c.relkind IN ('v', 'm') THEN pg_get_viewdef(c.oid, true) END,
             CASE WHEN c.relkind = 'p' THEN pg_get_partkeydef(c.oid) END,
-            current_database()
+            current_database(), ${viewOptions}
      FROM pg_class c
      JOIN pg_namespace n ON n.oid = c.relnamespace
      WHERE n.nspname = $1 AND c.relname = $2 AND c.relkind IN ('r', 'p', 'v', 'm', 'f')`,
@@ -72,11 +82,9 @@ async function relationDefinition(
     const printed = stripSemicolon(text(row[4]).trim());
     const body =
       read.server?.flavor === 'cockroach' ? withoutDatabase(printed, text(row[6])) : printed;
-    statements.push(
-      kind === 'v'
-        ? `CREATE OR REPLACE VIEW ${qualified} AS\n${body}`
-        : `CREATE MATERIALIZED VIEW ${qualified} AS\n${body}`,
-    );
+    const options = optionalText(row[7]);
+    const head = `${kind === 'v' ? 'CREATE OR REPLACE VIEW' : 'CREATE MATERIALIZED VIEW'} ${qualified}`;
+    statements.push(`${head}${options === undefined ? '' : ` WITH (${options})`} AS\n${body}`);
   } else {
     const unlogged = text(row[2]) === 'u' ? 'UNLOGGED ' : '';
     const partition = optionalText(row[5]);

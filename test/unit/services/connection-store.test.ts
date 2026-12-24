@@ -2131,3 +2131,48 @@ describe('ConnectionStore etcd (V13.19)', () => {
     expect(copy.list()[0]).toMatchObject({ driver: 'etcd', host: 'h', user: 'root' });
   });
 });
+
+describe('secretRevision', () => {
+  it('grows when a stored secret really changes, and only then', async () => {
+    const store = new ConnectionStore({
+      state: new FakeMemento(),
+      secrets: new FakeSecretStorage(),
+      logger: new RecordingLogger(),
+    });
+    const { id } = await store.add(mysqlInput, 'one');
+    expect(store.secretRevision(id)).toBe(0);
+    await store.update(id, mysqlInput, { kind: 'keep' });
+    await store.update(id, mysqlInput, { kind: 'set', value: 'one' });
+    expect(store.secretRevision(id)).toBe(0);
+    await store.update(id, mysqlInput, { kind: 'set', value: 'two' });
+    expect(store.secretRevision(id)).toBe(1);
+    await store.update(id, mysqlInput, { kind: 'clear' });
+    await store.update(id, mysqlInput, { kind: 'set', value: '' });
+    expect(store.secretRevision(id)).toBe(2);
+    expect(await store.getPassword(id)).toBeUndefined();
+  });
+
+  it('counts the secrets of SSH servers and proxies too', async () => {
+    const store = new ConnectionStore({
+      state: new FakeMemento(),
+      secrets: new FakeSecretStorage(),
+      logger: new RecordingLogger(),
+    });
+    const input: ConnectionInput = {
+      ...mysqlInput,
+      ssh: { id: 'ssh', host: 'bastion', user: 'u', auth: 'password' },
+      proxy: { kind: 'socks5', host: 'proxy' },
+    };
+    const { id } = await store.add(input);
+    await store.update(
+      id,
+      input,
+      { kind: 'keep' },
+      { ssh: { password: { kind: 'set', value: 'a' } } },
+      { kind: 'keep' },
+      { kind: 'set', value: 'b' },
+    );
+    expect(store.secretRevision(id)).toBe(2);
+    expect(store.secretRevision('other')).toBe(0);
+  });
+});

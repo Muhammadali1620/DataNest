@@ -210,7 +210,7 @@ describe('table view paging', () => {
 
     it('replaces the estimate with the exact count on request', async () => {
       const first = await viewer.open({ target: connection, table });
-      expect(await viewer.reload(first.id, { exactCount: true })).toBe(true);
+      expect(await viewer.reload(first.id, { exactCount: true })).toEqual({ applied: true });
       expect(latest()?.page).toEqual({ offset: 0, pageSize: 100, totalRows: 150_000 });
     });
 

@@ -43,6 +43,16 @@ export interface StreamExportRequest {
   readonly sink: ExportSink;
   /** SQL format: the table the INSERT statements name; a placeholder otherwise. */
   readonly table?: TableRef;
+  /**
+   * SQL format: the table's column behind each result column, null for a computed one, which
+   * is left out. Without it the result's own names are used.
+   */
+  readonly tableColumns?: readonly (string | null)[];
+  /**
+   * Read on this session, which the caller holds and keeps, instead of one of its own: the
+   * editor's, with its database, temporary tables and open transaction.
+   */
+  readonly session?: Session;
   /** SQL format: rows go into identity columns, which PostgreSQL wants said. */
   readonly identity?: boolean;
   /** XLSX: the name of the sheet. */
@@ -70,7 +80,16 @@ interface RowWriter {
   end(): Promise<void>;
 }
 
+const SAVEPOINT = 'datanest_export';
+
 let nextExport = 1;
+
+/** Runs a statement that returns nothing worth reading. */
+async function run(session: Session, sql: string): Promise<void> {
+  for await (const _event of session.execute(sql)) {
+    // Reaching the end is what matters.
+  }
+}
 
 export class StreamExporter {
   private readonly manager: StreamExporterDeps['manager'];
@@ -87,7 +106,7 @@ export class StreamExporter {
     const started = this.now();
     const { id: driver, dialect } = await this.manager.driverOf(request.target.connectionId);
     const owner = ConnectionManager.taskOwner(`export-${nextExport++}`);
-    const session = await this.manager.acquire(owner, request.target);
+    const session = request.session ?? (await this.manager.acquire(owner, request.target));
     const cancel = (): void => {
       session.cancel().catch((error: unknown) => {
         this.logger.warn('Cancelling the export query failed', error);
@@ -95,7 +114,11 @@ export class StreamExporter {
     };
     request.signal?.addEventListener('abort', cancel);
     try {
-      const rows = await this.stream(session, writerFor(request, dialect, driver), request);
+      const writer = writerFor(request, dialect, driver);
+      const rows =
+        request.session === undefined
+          ? await this.stream(session, writer, request)
+          : await this.fenced(session, dialect, () => this.stream(session, writer, request));
       this.logger.info(`Exported ${rows} rows as ${request.format}`);
       return { rows, durationMs: this.now() - started };
     } catch (error) {
@@ -105,8 +128,40 @@ export class StreamExporter {
       throw error;
     } finally {
       request.signal?.removeEventListener('abort', cancel);
-      await this.manager.release(owner);
+      if (request.session === undefined) {
+        await this.manager.release(owner);
+      }
     }
+  }
+
+  /**
+   * Reads behind a savepoint when the user has a transaction open: a cancelled or failed read
+   * would spoil it in PostgreSQL, and with it the changes that wait for Commit.
+   */
+  private async fenced(
+    session: Session,
+    dialect: Dialect,
+    read: () => Promise<number>,
+  ): Promise<number> {
+    if (session.transactionState?.() !== 'open') {
+      return await read();
+    }
+    const words = dialect.transaction;
+    await run(session, words.savepoint(SAVEPOINT));
+    let rows: number;
+    try {
+      rows = await read();
+    } catch (error) {
+      await run(session, words.rollbackToSavepoint(SAVEPOINT)).catch((failure: unknown) => {
+        this.logger.warn('Going back to the savepoint of the export failed', failure);
+      });
+      throw error;
+    }
+    const release = words.releaseSavepoint?.(SAVEPOINT);
+    if (release !== undefined) {
+      await run(session, release);
+    }
+    return rows;
   }
 
   private async stream(session: Session, writer: RowWriter, request: StreamExportRequest) {
@@ -253,6 +308,8 @@ function sqlWriter(request: StreamExportRequest, dialect: Dialect, driver: Drive
   const batcher = new RowBatcher();
   let table = '';
   let columns: string[] = [];
+  /** Which values of a row go in, in the order of `columns`. */
+  let indexes: number[] = [];
   const flush = async (tuples: string[]): Promise<void> => {
     if (tuples.length > 0) {
       const sql = dialect.dump.insert(table, columns, tuples, request.identity === true);
@@ -265,12 +322,17 @@ function sqlWriter(request: StreamExportRequest, dialect: Dialect, driver: Drive
         request.table === undefined
           ? dialect.quoteIdentifier(PLACEHOLDER_TABLE)
           : dialect.quoteTable(request.table);
-      columns = columnNames(resultColumns).map((name) => dialect.quoteIdentifier(name));
+      const names = request.tableColumns ?? columnNames(resultColumns);
+      // A column selected twice is written once: an INSERT may not name it again.
+      indexes = names.flatMap((name, index) =>
+        name === null || names.indexOf(name) !== index ? [] : [index],
+      );
+      columns = indexes.map((index) => dialect.quoteIdentifier(names[index] ?? ''));
       return Promise.resolve();
     },
     rows: async (rows) => {
       for (const row of rows) {
-        const tuple = `(${columns.map((_c, i) => exactLiteralOf(dialect, row[i] ?? null)).join(', ')})`;
+        const tuple = `(${indexes.map((index) => exactLiteralOf(dialect, row[index] ?? null)).join(', ')})`;
         const full = batcher.add(tuple);
         if (full !== undefined) {
           await flush(full);

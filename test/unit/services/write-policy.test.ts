@@ -1,6 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import { splitStatements } from '../../../src/core/sql/split';
-import { changeVerdict, NO_POLICY, policyOf, runVerdict } from '../../../src/services/write-policy';
+import {
+  changeVerdict,
+  livePolicy,
+  NO_POLICY,
+  policyOf,
+  runVerdict,
+} from '../../../src/services/write-policy';
+import type { ConnectionConfig } from '../../../src/shared/connection';
 
 const config = { id: 'c', name: 'Live', driver: 'postgres' as const, host: 'h' };
 
@@ -70,5 +77,25 @@ describe('changeVerdict', () => {
     expect(changeVerdict(policyOf({ ...config, production: true }))).toBe('confirm');
     expect(changeVerdict(policyOf({ ...config, readOnly: true }))).toBe('refuse');
     expect(changeVerdict(policyOf({ ...config, production: true, readOnly: true }))).toBe('refuse');
+  });
+});
+
+describe('livePolicy', () => {
+  it('follows the connection as it is edited', () => {
+    let current: ConnectionConfig | undefined = config;
+    const policy = livePolicy(() => current);
+    expect(policy).toEqual({ name: 'Live', production: false, readOnly: false });
+    current = { ...config, name: 'Renamed', readOnly: true, production: true };
+    expect(policy).toEqual({ name: 'Renamed', production: true, readOnly: true });
+    expect(changeVerdict(policy)).toBe('refuse');
+    current = config;
+    expect(changeVerdict(policy)).toBe('allow');
+  });
+
+  it('keeps the last policy of a connection that is gone, rather than none', () => {
+    let current: ConnectionConfig | undefined = { ...config, readOnly: true };
+    const policy = livePolicy(() => current);
+    current = undefined;
+    expect(changeVerdict(policy)).toBe('refuse');
   });
 });

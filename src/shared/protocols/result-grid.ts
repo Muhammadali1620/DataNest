@@ -2,6 +2,7 @@
 // show (ARCHITECTURE.md D6), so a million-row result costs the webview nothing.
 
 import { MAX_BINARY_VIEW_BYTES } from '../binary-bytes';
+import { MAX_CELL_BLOCKS } from '../cell-block';
 import { COPY_ERRORS, COPY_FORMATS } from '../copy-format';
 import { LINK_ERRORS } from '../link-error';
 import { MAX_COLUMNS, resultRowSchema } from '../cell-value';
@@ -256,6 +257,21 @@ const totalsSchema = object({
   approximate: optional(boolean()),
 });
 
+/**
+ * The rectangles of a selection that is not one (V18.2): `top`, `bottom` and `columns` of
+ * the request are then only the frame around them.
+ */
+const blocksSchema = optional(
+  array(
+    object({
+      top: number({ integer: true, min: 0 }),
+      bottom: number({ integer: true, min: 0 }),
+      columns: array(number({ integer: true, min: 0 }), { maxLength: MAX_COLUMNS }),
+    }),
+    { maxLength: MAX_CELL_BLOCKS },
+  ),
+);
+
 export const resultGridProtocol = defineProtocol({
   host: {
     requests: {
@@ -303,7 +319,12 @@ export const resultGridProtocol = defineProtocol({
        */
       filterTable: {
         params: object({ resultId, filter: nullable(tableFilterSchema) }),
-        result: object({ resultId, applied: boolean() }),
+        result: object({
+          resultId,
+          applied: boolean(),
+          /** Why the server refused the filter; the rows on screen stay as they were. */
+          error: optional(string({ maxLength: MAX_ERROR_CHARS })),
+        }),
       },
       /** Page → host: which rows contain this text. */
       search: {
@@ -328,6 +349,7 @@ export const resultGridProtocol = defineProtocol({
           bottom: optional(number({ integer: true, min: 0 })),
           /** The result columns to copy, in the order they are on screen. */
           columns: optional(array(number({ integer: true, min: 0 }), { maxLength: MAX_COLUMNS })),
+          blocks: blocksSchema,
         }),
         result: object({
           ok: boolean(),
@@ -377,6 +399,7 @@ export const resultGridProtocol = defineProtocol({
           top: number({ integer: true, min: 0 }),
           bottom: number({ integer: true, min: 0 }),
           columns: array(number({ integer: true, min: 0 }), { maxLength: MAX_COLUMNS }),
+          blocks: blocksSchema,
         }),
         result: totalsSchema,
       },
@@ -412,6 +435,7 @@ export const resultGridProtocol = defineProtocol({
           top: number({ integer: true, min: 0 }),
           bottom: number({ integer: true, min: 0 }),
           columns: array(number({ integer: true, min: 0 }), { maxLength: MAX_COLUMNS }),
+          blocks: blocksSchema,
           fill: fillSchema,
         }),
         result: object({

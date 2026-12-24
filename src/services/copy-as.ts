@@ -19,6 +19,11 @@ export interface CopyInput {
   readonly rows: readonly (readonly CellValue[])[];
   /** The result columns to copy, in the order they were on screen. */
   readonly selected: readonly number[];
+  /**
+   * Per row, the columns picked in it, for a selection that is not one rectangle: the other
+   * cells of the frame stay blank, or out of the statement (V18.2). All of them when absent.
+   */
+  readonly cells?: readonly ReadonlySet<number>[] | undefined;
   /** Needed for SQL output; absent when the result's connection is unknown. */
   readonly dialect?: Dialect | undefined;
   readonly edit?: ResultEdit | undefined;
@@ -36,14 +41,14 @@ export function copyAs(input: CopyInput): CopyOutcome {
     case 'tsv':
       return text(
         toTsv(
-          input.rows.map((row) => pick(row, indexes)),
+          input.rows.map((row, at) => pickCells(input, row, at)),
           { header: pick(columnNames(input.columns), indexes) },
         ),
       );
     case 'csv':
       return text(
         toCsv(
-          input.rows.map((row) => pick(row, indexes)),
+          input.rows.map((row, at) => pickCells(input, row, at)),
           { header: pick(columnNames(input.columns), indexes) },
         ),
       );
@@ -75,11 +80,23 @@ function pick<T>(items: readonly T[], indexes: readonly number[]): T[] {
   return indexes.flatMap((index) => (index < items.length ? [items[index] as T] : []));
 }
 
+/** True when the cell was picked: always, unless the selection is made of several blocks. */
+function isPicked(input: CopyInput, at: number, column: number): boolean {
+  return input.cells === undefined || input.cells[at]?.has(column) === true;
+}
+
+/** A row's copied cells, blank where a cell of the frame was not picked. */
+function pickCells(input: CopyInput, row: readonly CellValue[], at: number): CellValue[] {
+  return input.selected.flatMap((index) =>
+    index < row.length ? [isPicked(input, at, index) ? (row[index] ?? null) : ''] : [],
+  );
+}
+
 function json(input: CopyInput, indexes: readonly number[]): string {
   const names = columnNames(input.columns);
-  const records = input.rows.map((row) => {
+  const records = input.rows.map((row, at) => {
     const record: Record<string, unknown> = {};
-    for (const index of indexes) {
+    for (const index of indexes.filter((column) => isPicked(input, at, column))) {
       record[names[index] ?? `column${index + 1}`] = cellJson(row[index] ?? null);
     }
     return record;
@@ -97,8 +114,10 @@ function markdown(input: CopyInput, indexes: readonly number[]): string {
     const values = input.rows.map((row) => row[index] ?? null).filter((cell) => cell !== null);
     return values.length > 0 && values.every(isNumericValue) ? '---:' : '---';
   });
-  const body = input.rows.map((row) =>
-    indexes.map((index) => escape(cellText(row[index] ?? null, { nullText: 'NULL' }))),
+  const body = input.rows.map((row, at) =>
+    indexes.map((index) =>
+      isPicked(input, at, index) ? escape(cellText(row[index] ?? null, { nullText: 'NULL' })) : '',
+    ),
   );
   const line = (cells: readonly string[]): string => `| ${cells.join(' | ')} |`;
   return [line(header), line(align), ...body.map(line)].join('\n');
@@ -124,14 +143,19 @@ function insert(input: CopyInput, dialect: Dialect, indexes: readonly number[]):
   if (writable.length === 0 || input.rows.length === 0) {
     return { ok: false, error: 'nothing-to-write' };
   }
-  const columns = writable
-    .map((index) => dialect.quoteIdentifier(writableName(input, index) ?? ''))
-    .join(', ');
-  const statements = input.rows.map((row) => {
-    const values = writable.map((index) => literalOf(dialect, row[index] ?? null));
-    return `INSERT INTO ${tableSql(dialect, input)} (${columns}) VALUES (${values.join(', ')});`;
+  const statements = input.rows.flatMap((row, at) => {
+    const own = writable.filter((index) => isPicked(input, at, index));
+    const columns = own.map((index) => dialect.quoteIdentifier(writableName(input, index) ?? ''));
+    const values = own.map((index) => literalOf(dialect, row[index] ?? null));
+    return own.length === 0
+      ? []
+      : [
+          `INSERT INTO ${tableSql(dialect, input)} (${columns.join(', ')}) VALUES (${values.join(', ')});`,
+        ];
   });
-  return text(statements.join('\n'));
+  return statements.length === 0
+    ? { ok: false, error: 'nothing-to-write' }
+    : text(statements.join('\n'));
 }
 
 function update(input: CopyInput, dialect: Dialect, indexes: readonly number[]): CopyOutcome {
@@ -147,8 +171,12 @@ function update(input: CopyInput, dialect: Dialect, indexes: readonly number[]):
   if (settable.length === 0 || input.rows.length === 0) {
     return { ok: false, error: 'nothing-to-write' };
   }
-  const statements = input.rows.map((row) => {
-    const set = settable
+  const statements = input.rows.flatMap((row, at) => {
+    const own = settable.filter((index) => isPicked(input, at, index));
+    if (own.length === 0) {
+      return [];
+    }
+    const set = own
       .map(
         (index) =>
           `${dialect.quoteIdentifier(writableName(input, index) ?? '')} = ${literalOf(dialect, row[index] ?? null)}`,
@@ -161,18 +189,21 @@ function update(input: CopyInput, dialect: Dialect, indexes: readonly number[]):
         return value === null ? `${key} IS NULL` : `${key} = ${literalOf(dialect, value)}`;
       })
       .join(' AND ');
-    return `UPDATE ${tableSql(dialect, input)} SET ${set} WHERE ${where};`;
+    return [`UPDATE ${tableSql(dialect, input)} SET ${set} WHERE ${where};`];
   });
-  return text(statements.join('\n'));
+  return statements.length === 0
+    ? { ok: false, error: 'nothing-to-write' }
+    : text(statements.join('\n'));
 }
 
 /** `(1, 2, 'x')` from the first selected column: distinct, NULLs left out (they never match). */
 function inList(input: CopyInput, dialect: Dialect): CopyOutcome {
   const seen = new Set<string>();
   const items: string[] = [];
-  for (const row of input.rows) {
-    const cell = row[input.selected[0] ?? 0] ?? null;
-    if (cell === null) {
+  const column = input.selected[0] ?? 0;
+  for (const [at, row] of input.rows.entries()) {
+    const cell = row[column] ?? null;
+    if (cell === null || !isPicked(input, at, column)) {
       continue;
     }
     const literal = literalOf(dialect, cell);

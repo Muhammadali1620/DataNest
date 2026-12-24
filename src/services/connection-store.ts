@@ -186,6 +186,8 @@ export class ConnectionStore {
   private readonly projects: ProjectConnections | undefined;
   private readonly listeners = new Set<() => void>();
   private items: ConnectionConfig[];
+  /** Counts the changes of each connection's secrets, so a session can tell its own are old. */
+  private readonly secretRevisions = new Map<string, number>();
   private folderList: string[];
 
   constructor(deps: ConnectionStoreDeps) {
@@ -530,26 +532,29 @@ export class ConnectionStore {
       items[index] = config;
       await this.save(items);
     }
-    await this.applySecret(passwordSecretKey(id), password);
+    await this.applySecret(id, passwordSecretKey(id), password);
     // A connection that no longer asks Sentinels has no use for their password.
     await this.applySecret(
+      id,
       sentinelSecretKey(id),
       usesSentinels(config) ? sentinelPassword : { kind: 'clear' },
     );
     // Without a proxy its password goes too.
     await this.applySecret(
+      id,
       proxySecretKey(id),
       config.proxy === undefined ? { kind: 'clear' } : proxyPassword,
     );
     // A registry that is signed in to with the connection's own login has no secret of its own.
     await this.applySecret(
+      id,
       registrySecretKey(id),
       usesRegistryLogin(config) ? registrySecret : { kind: 'clear' },
     );
     const kept = new Set(sshHopsOf(config).map((hop) => hop.id));
     for (const hop of sshHopsOf(config)) {
       for (const kind of SSH_SECRET_KINDS) {
-        await this.applySecret(sshSecretKey(id, hop.id, kind), ssh[hop.id]?.[kind]);
+        await this.applySecret(id, sshSecretKey(id, hop.id, kind), ssh[hop.id]?.[kind]);
       }
     }
     // A hop that is gone takes its secrets with it.
@@ -736,15 +741,29 @@ export class ConnectionStore {
   }
 
   /** Writes, erases or keeps one secret; an empty value erases it. */
-  private async applySecret(key: string, change: PasswordChange | undefined): Promise<void> {
+  private async applySecret(
+    id: string,
+    key: string,
+    change: PasswordChange | undefined,
+  ): Promise<void> {
     if (change === undefined || change.kind === 'keep') {
       return;
     }
-    if (change.kind === 'set' && change.value !== '') {
-      await this.secrets.store(key, change.value);
-    } else {
-      await this.secrets.delete(key);
+    const next = change.kind === 'set' && change.value !== '' ? change.value : undefined;
+    if ((await this.secrets.get(key)) === next) {
+      return;
     }
+    if (next === undefined) {
+      await this.secrets.delete(key);
+    } else {
+      await this.secrets.store(key, next);
+    }
+    this.secretRevisions.set(id, this.secretRevision(id) + 1);
+  }
+
+  /** Grows when a password or passphrase of the connection changes; never the secret itself. */
+  secretRevision(id: string): number {
+    return this.secretRevisions.get(id) ?? 0;
   }
 
   private async deleteHopSecrets(connectionId: string, hop: SshHop): Promise<void> {

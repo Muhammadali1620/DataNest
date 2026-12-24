@@ -92,6 +92,75 @@ describe('oracle driver', () => {
     ]);
   });
 
+  it('reads TIMESTAMP WITH LOCAL TIME ZONE as the moment it is, and writes it back as that', async () => {
+    const drop =
+      "BEGIN EXECUTE IMMEDIATE 'DROP TABLE ora_local'; EXCEPTION WHEN OTHERS THEN NULL; END;";
+    await runAll(session, drop);
+    await runAll(
+      session,
+      'CREATE TABLE ora_local (id NUMBER(1), at TIMESTAMP(3) WITH LOCAL TIME ZONE)',
+    );
+    try {
+      // Far from the zone of the database, which is UTC unless someone changed it.
+      await runAll(session, "ALTER SESSION SET TIME_ZONE = '+05:00'");
+      await runAll(
+        session,
+        "INSERT INTO ora_local VALUES (1, TIMESTAMP '2026-12-24 15:00:00.250 +05:00')",
+      );
+      const [cell] = firstColumn(await runAll(session, 'SELECT at FROM ora_local'));
+      const text = (cell as { text: string }).text;
+      expect(text).toMatch(/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.250 ([+-]\d{2}:\d{2}|\w+\/.+)$/u);
+      if (/[+-]\d{2}:\d{2}$/u.test(text)) {
+        const iso = text.replace(' ', 'T').replace(' ', '');
+        expect(new Date(iso).toISOString()).toBe('2026-12-24T10:00:00.250Z');
+      }
+      await runAll(
+        session,
+        `INSERT INTO ora_local VALUES (2, ${driver.dialect.literal(cell as { kind: 'datetime'; text: string })})`,
+      );
+      expect(
+        firstColumn(await runAll(session, 'SELECT COUNT(DISTINCT at) FROM ora_local')),
+      ).toEqual([1]);
+    } finally {
+      await runAll(session, 'ALTER SESSION SET TIME_ZONE = DBTIMEZONE');
+      await runAll(session, drop);
+    }
+  });
+
+  it('keeps every digit of the numbers in JSON, and says what JSON_SERIALIZE says', async () => {
+    const both = async (expression: string): Promise<unknown[]> => {
+      const result = await runAll(
+        session,
+        `SELECT j, JSON_SERIALIZE(j RETURNING CLOB) FROM (SELECT ${expression} AS j FROM dual)`,
+      );
+      return [...(result.rows[0] ?? [])];
+    };
+    for (const text of [
+      '{"id":9007199254740993,"rate":0.1234567890123456789,"list":[-1,0,12345678901234567890]}',
+      '"text"',
+      '9007199254740993',
+      'true',
+      '[]',
+    ]) {
+      expect(await both(`JSON('${text}')`)).toEqual([{ kind: 'json', text }, text]);
+    }
+    const [dated, printed] = await both(
+      "JSON_OBJECT('at' VALUE TIMESTAMP '2026-12-24 10:00:00' RETURNING JSON)",
+    );
+    expect(dated).toEqual({ kind: 'json', text: printed });
+    // Longer than any VARCHAR2.
+    const [long] = firstColumn(
+      await runAll(
+        session,
+        'SELECT JSON_ARRAYAGG(LEVEL RETURNING JSON) FROM dual CONNECT BY LEVEL <= 20000',
+      ),
+    );
+    expect((JSON.parse((long as { text: string }).text) as number[]).length).toBe(20_000);
+    expect(firstColumn(await runAll(session, 'SELECT CAST(NULL AS JSON) FROM dual'))).toEqual([
+      null,
+    ]);
+  });
+
   it('returns NULL for every type in an empty row', async () => {
     const result = await runAll(session, 'SELECT * FROM all_types WHERE id = 2');
     expect(result.rows[0]?.slice(1).every((value) => value === null)).toBe(true);

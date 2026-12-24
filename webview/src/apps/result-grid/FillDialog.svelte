@@ -4,6 +4,7 @@
   import IconButton from '../../components/IconButton.svelte';
   import type { Translate } from '../../lib/i18n';
   import { DATE_UNITS, type FillSpec, seriesTexts } from '../../../../src/shared/cell-fill';
+  import { topLayer } from '../../lib/top-layer';
 
   type Mode = 'value' | 'null' | 'default' | 'down' | 'series' | 'dates';
 
@@ -92,6 +93,7 @@
 </script>
 
 <div
+  use:topLayer
   class="modal-backdrop fade-in"
   role="presentation"
   onpointerdown={(event) => {

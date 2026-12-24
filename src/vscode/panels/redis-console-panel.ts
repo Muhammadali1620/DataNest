@@ -4,6 +4,7 @@
 
 import { randomUUID } from 'node:crypto';
 import * as vscode from 'vscode';
+import type { Disposable } from '../../core/disposable';
 import type { Logger } from '../../core/logging/logger';
 import type { RedisSession } from '../../drivers/redis-driver';
 import { ConnectionManager } from '../../services/connection-manager';
@@ -21,15 +22,21 @@ import {
   type RedisConsoleState,
 } from '../../shared/protocols/redis-console';
 import { RpcPeer } from '../../shared/rpc';
+import { followPolicy, type SettingsEvent } from './policy-follower';
 import { createWebviewAppPanel, webviewTransport } from './webview-panel';
 
 export interface RedisConsolePanelDeps {
   readonly extensionUri: vscode.Uri;
   readonly logger: Logger;
-  readonly manager: Pick<ConnectionManager, 'acquireRedis' | 'release' | 'redisSessionOf'>;
+  readonly manager: Pick<
+    ConnectionManager,
+    'acquireRedis' | 'release' | 'redisSessionOf' | 'isStale'
+  >;
   readonly config: ConnectionConfig;
   readonly database: number;
+  /** The policy of the moment (`livePolicy`): the connection may be edited while this is open. */
   readonly policy: WritePolicy;
+  readonly onSettingsChange: SettingsEvent;
   readonly safeMode: () => SafeMode;
 }
 
@@ -49,6 +56,7 @@ export class RedisConsolePanel implements vscode.Disposable {
   /** The database SELECT moved to; the one the session reopens on after a lost link. */
   private database: number;
   private commands: RedisConsoleState['commands'] | undefined;
+  private readonly following: Disposable;
   private disposed = false;
 
   static show(deps: RedisConsolePanelDeps): RedisConsolePanel {
@@ -123,6 +131,9 @@ export class RedisConsolePanel implements vscode.Disposable {
     this.rpc.on('ready', () => {
       void this.sendState();
     });
+    this.following = followPolicy(deps.policy, deps.onSettingsChange, () => {
+      void this.sendState();
+    });
     this.panel.onDidDispose(() => {
       this.dispose();
     });
@@ -133,6 +144,7 @@ export class RedisConsolePanel implements vscode.Disposable {
       return;
     }
     this.disposed = true;
+    this.following.dispose();
     RedisConsolePanel.open.delete(this);
     this.rpc.dispose();
     this.panel.dispose();
@@ -146,7 +158,8 @@ export class RedisConsolePanel implements vscode.Disposable {
   /** The live session, or a new one on the database the console is in now. */
   private async session(): Promise<RedisSession> {
     const live = this.deps.manager.redisSessionOf(this.owner);
-    if (live !== undefined) {
+    // Once the connection was edited, the console goes on with the new settings.
+    if (live !== undefined && !this.deps.manager.isStale(this.owner)) {
       return live;
     }
     return await this.deps.manager.acquireRedis(this.owner, {

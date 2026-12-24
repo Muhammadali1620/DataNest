@@ -119,6 +119,18 @@ describe('datetimeLiteral', () => {
     expect(datetimeLiteral('2024-02-29T10:11')).toBe("TIMESTAMP '2024-02-29 10:11:00'");
   });
 
+  it('keeps a named region, and only one that is written apart', () => {
+    expect(datetimeLiteral('2024-02-29 10:11:12.5 America/Argentina/Buenos_Aires')).toBe(
+      "TIMESTAMP '2024-02-29 10:11:12.5 America/Argentina/Buenos_Aires'",
+    );
+    expect(datetimeLiteral('2024-02-29 10:11:12Europe/Berlin')).toBe(
+      "'2024-02-29 10:11:12Europe/Berlin'",
+    );
+    expect(datetimeLiteral("2024-02-29 10:11:12 a/b' OR 1=1")).toBe(
+      "'2024-02-29 10:11:12 a/b'' OR 1=1'",
+    );
+  });
+
   it('writes Z and UTC as +00:00', () => {
     expect(datetimeLiteral('2024-02-29T10:11:12Z')).toBe("TIMESTAMP '2024-02-29 10:11:12 +00:00'");
     expect(datetimeLiteral('2024-02-29T10:11:12 UTC')).toBe(
@@ -168,9 +180,6 @@ describe('datetimeLiteral', () => {
     expect(datetimeLiteral('10:11:12')).toBe("'10:11:12'");
     expect(datetimeLiteral('+01 02:03:04.000000')).toBe("'+01 02:03:04.000000'");
     expect(datetimeLiteral('29.02.2024')).toBe("'29.02.2024'");
-    expect(datetimeLiteral('2024-02-29 10:11:12 Europe/Berlin')).toBe(
-      "'2024-02-29 10:11:12 Europe/Berlin'",
-    );
     expect(datetimeLiteral("Tuesday's")).toBe("'Tuesday''s'");
     expect(datetimeLiteral('')).toBe("''");
   });

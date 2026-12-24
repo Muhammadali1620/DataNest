@@ -267,3 +267,168 @@ describe('Redis key page', () => {
     });
   });
 });
+
+describe('Redis key page: an unsaved string (V18)', () => {
+  const box = () => screen.getByLabelText<HTMLTextAreaElement>('Value');
+  const type = async (value: string) => {
+    await fireEvent.input(box(), { target: { value } });
+  };
+  const save = () => screen.getByRole<HTMLButtonElement>('button', { name: 'Save' });
+
+  it('stays, with a new name being typed, when the TTL is set', async () => {
+    const host = await open(state());
+    host.handle('setTtl', () => {
+      host.emit('state', state({ ttlMs: 60_000 }));
+      return {};
+    });
+    await type('my draft');
+    const name = screen.getByLabelText<HTMLInputElement>('New name');
+    await fireEvent.input(name, { target: { value: 'user:2' } });
+    const ttl = screen.getByLabelText('Set TTL');
+    await fireEvent.input(ttl, { target: { value: '60' } });
+    await fireEvent.keyDown(ttl, { key: 'Enter' });
+    await waitFor(() => {
+      expect(screen.getByTestId('ttl').textContent).toContain('00:0');
+    });
+    expect(box().value).toBe('my draft');
+    expect(name.value).toBe('user:2');
+    expect(save().disabled).toBe(false);
+    expect(screen.queryByTestId('stale')).toBeNull();
+  });
+
+  it('stays through a rename, and the name box takes the new name', async () => {
+    const host = await open(state());
+    host.handle('rename', ({ name }) => {
+      host.emit('state', state({ key: { text: name } }));
+      return { renamed: true };
+    });
+    await type('my draft');
+    await fireEvent.input(screen.getByLabelText('New name'), { target: { value: 'user:2' } });
+    await fireEvent.click(screen.getByRole('button', { name: 'Rename' }));
+    await waitFor(() => {
+      expect(screen.getByRole('heading', { level: 1 }).textContent).toBe('user:2');
+    });
+    expect(box().value).toBe('my draft');
+    expect(screen.getByLabelText<HTMLInputElement>('New name').value).toBe('user:2');
+  });
+
+  it('says when the server has another value by now, and still can be saved', async () => {
+    const host = await open(state());
+    const setString = vi.fn(({ value }: { value: { text: string } }) => {
+      host.emit('state', state({ value }));
+      return {};
+    });
+    host.handle('setString', setString);
+    await type('my draft');
+    host.emit('state', state({ value: { text: 'theirs' }, ttlMs: 60_000 }));
+    expect((await screen.findByTestId('stale')).textContent).toContain('your text is kept');
+    expect(box().value).toBe('my draft');
+    await fireEvent.click(save());
+    await waitFor(() => {
+      expect(save().disabled).toBe(true);
+    });
+    expect(setString).toHaveBeenCalledWith({ value: { text: 'my draft' } });
+    expect(box().value).toBe('my draft');
+    expect(screen.queryByTestId('stale')).toBeNull();
+  });
+
+  it('is kept when the save fails, or the user does not agree to it', async () => {
+    const host = await open(state());
+    let fail = true;
+    host.handle('setString', () => {
+      if (fail) {
+        throw new Error('READONLY replica');
+      }
+      // Declined: the host sends no state.
+      return {};
+    });
+    await type('my draft');
+    await fireEvent.click(save());
+    expect((await screen.findByTestId('error')).textContent).toContain('READONLY');
+    fail = false;
+    await fireEvent.click(save());
+    await flush();
+    host.emit('state', state({ ttlMs: 60_000 }));
+    await flush();
+    expect(box().value).toBe('my draft');
+    expect(save().disabled).toBe(false);
+  });
+
+  it('keeps what is typed while a save is on its way', async () => {
+    const host = await open(state());
+    let answer: () => void = () => undefined;
+    host.handle(
+      'setString',
+      async () =>
+        await new Promise((resolve) => {
+          answer = () => {
+            host.emit('state', state({ value: { text: 'one' } }));
+            resolve({});
+          };
+        }),
+    );
+    await type('one');
+    await fireEvent.click(save());
+    await flush();
+    await type('one and more');
+    answer();
+    await waitFor(() => {
+      expect(save().disabled).toBe(false);
+    });
+    expect(box().value).toBe('one and more');
+    expect(screen.queryByTestId('stale')).toBeNull();
+  });
+
+  it('gives way to the server when the user reads again', async () => {
+    const host = await open(state());
+    host.handle('refresh', () => {
+      host.emit('state', state({ value: { text: 'theirs' } }));
+      return {};
+    });
+    await type('my draft');
+    await fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+    await waitFor(() => {
+      expect(box().value).toBe('theirs');
+    });
+    expect(save().disabled).toBe(true);
+  });
+
+  it('is dropped when the key became another type, and is back when it was only gone', async () => {
+    const host = await open(state());
+    await type('my draft');
+    host.emit('state', state({ exists: false, type: 'none', value: undefined }));
+    await screen.findByTestId('gone');
+    host.emit('state', state({ value: { text: 'theirs' } }));
+    await waitFor(() => {
+      expect(screen.queryByTestId('gone')).toBeNull();
+    });
+    expect(box().value).toBe('my draft');
+    expect(screen.getByTestId('stale')).toBeTruthy();
+    host.emit('state', state(HASH));
+    await waitFor(() => {
+      expect(screen.queryByLabelText('Value')).toBeNull();
+    });
+    expect(screen.queryByTestId('stale')).toBeNull();
+    host.emit('state', state());
+    await waitFor(() => {
+      expect(box().value).toBe('hello');
+    });
+  });
+
+  it('shows the start of a value too big to show whole once it is saved', async () => {
+    const host = await open(state());
+    host.handle('setString', () => {
+      host.emit('state', state({ value: { text: 'start', truncated: true, size: 2_000_000 } }));
+      return {};
+    });
+    await type('a very long text');
+    await fireEvent.click(save());
+    expect((await screen.findByTestId('truncated')).textContent).toContain('2000000');
+    expect(box().value).toBe('start');
+    expect(screen.queryByRole('button', { name: 'Save' })).toBeNull();
+  });
+
+  it('warns in Russian, too', () => {
+    expect(createTranslator('ru')('redis.staleDraft')).toContain('ваш текст сохранён');
+  });
+});

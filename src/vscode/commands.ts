@@ -84,7 +84,7 @@ import { DataComparePanel } from './panels/data-compare-panel';
 import { SchemaComparePanel } from './panels/schema-compare-panel';
 import { SqlDumper } from '../services/sql-dump';
 import { ScriptRunner } from '../services/script-runner';
-import { policyOf } from '../services/write-policy';
+import { livePolicy, policyOf, type WritePolicy } from '../services/write-policy';
 import { ConnectionFormPanel } from './panels/connection-form-panel';
 import type { ServerStore } from '../services/server-store';
 import type { QueryHistory } from '../services/history';
@@ -123,6 +123,7 @@ import { kafkaAdminHandlers } from './kafka/kafka-admin-commands';
 import { kafkaCommandHandlers } from './kafka/kafka-commands';
 import { kafkaCommandUi } from './kafka/kafka-ui';
 import { RabbitObjectModel } from './panels/rabbitmq-object-model';
+import type { SettingsEvent } from './panels/policy-follower';
 import { RabbitObjectPanel } from './panels/rabbitmq-object-panel';
 import { lokiCommandHandlers } from './loki/loki-commands';
 import { rabbitCommandHandlers } from './rabbitmq/rabbitmq-commands';
@@ -420,20 +421,28 @@ export function registerCommands(deps: CommandDeps): vscode.Disposable[] {
       text,
     );
   };
+  /** For pages that stay open while their connection is edited. */
+  const pagePolicy = (connectionId: string): WritePolicy =>
+    livePolicy(() => deps.store.get(connectionId));
+  const onSettingsChange: SettingsEvent = (listener) => deps.store.onDidChange(listener);
   /** Opens the page of a key; the tree follows what the page renames or deletes. */
   const openRedisKey = (place: RedisPlace, key: RedisKeyRef): void => {
     const config = deps.store.get(place.connectionId);
+    const policy = pagePolicy(place.connectionId);
     RedisKeyPanel.show({
       extensionUri: deps.extensionUri,
       logger: deps.logger,
       connectionId: place.connectionId,
       database: place.database,
-      policy: policyOf(config),
+      policy,
+      onSettingsChange,
       model: new RedisKeyModel({
         key,
         database: place.database,
         connectionName: config?.name ?? '',
-        readOnly: config?.readOnly === true,
+        get readOnly() {
+          return policy.readOnly;
+        },
         session: async () => await deps.redisKeys.session(place.connectionId, place.database),
       }),
       onChanged: (change) => {
@@ -463,15 +472,19 @@ export function registerCommands(deps: CommandDeps): vscode.Disposable[] {
     options: { readonly watchPrefix?: boolean } = {},
   ): Promise<void> => {
     const config = deps.store.get(connectionId);
+    const policy = pagePolicy(connectionId);
     EtcdKeyPanel.show({
       extensionUri: deps.extensionUri,
       logger: deps.logger,
       connectionId,
-      policy: policyOf(config),
+      policy,
+      onSettingsChange,
       model: new EtcdKeyModel({
         key,
         connectionName: config?.name ?? '',
-        readOnly: config?.readOnly === true,
+        get readOnly() {
+          return policy.readOnly;
+        },
         session: async () => await etcdSession(connectionId),
       }),
       onChanged: (change) => {
@@ -519,15 +532,19 @@ export function registerCommands(deps: CommandDeps): vscode.Disposable[] {
     });
   const openZookeeperNode = (connectionId: string, path: string): Promise<void> => {
     const config = deps.store.get(connectionId);
+    const policy = pagePolicy(connectionId);
     ZookeeperNodePanel.show({
       extensionUri: deps.extensionUri,
       logger: deps.logger,
       connectionId,
-      policy: policyOf(config),
+      policy,
+      onSettingsChange,
       model: new ZookeeperNodeModel({
         path,
         connectionName: config?.name ?? '',
-        readOnly: config?.readOnly === true,
+        get readOnly() {
+          return policy.readOnly;
+        },
         session: async () => await zookeeperSession(connectionId),
       }),
       onChanged: (change) => {
@@ -562,16 +579,20 @@ export function registerCommands(deps: CommandDeps): vscode.Disposable[] {
     internal: boolean,
   ): Promise<void> => {
     const config = deps.store.get(connectionId);
+    const policy = pagePolicy(connectionId);
     KafkaTopicPanel.show({
       extensionUri: deps.extensionUri,
       logger: deps.logger,
       connectionId,
-      policy: policyOf(config),
+      policy,
+      onSettingsChange,
       model: new KafkaTopicModel({
         topic,
         internal,
         connectionName: config?.name ?? '',
-        readOnly: config?.readOnly === true,
+        get readOnly() {
+          return policy.readOnly;
+        },
         session: async () => await kafkaSession(connectionId),
       }),
       onDeleted: () => {
@@ -603,17 +624,21 @@ export function registerCommands(deps: CommandDeps): vscode.Disposable[] {
     name: string,
   ): Promise<void> => {
     const config = deps.store.get(connectionId);
+    const policy = pagePolicy(connectionId);
     RabbitObjectPanel.show({
       extensionUri: deps.extensionUri,
       logger: deps.logger,
       connectionId,
-      policy: policyOf(config),
+      policy,
+      onSettingsChange,
       model: new RabbitObjectModel({
         kind,
         vhost,
         name,
         connectionName: config?.name ?? '',
-        readOnly: config?.readOnly === true,
+        get readOnly() {
+          return policy.readOnly;
+        },
         session: async () => await rabbitSession(connectionId),
       }),
       onDeleted: () => {
@@ -754,7 +779,8 @@ export function registerCommands(deps: CommandDeps): vscode.Disposable[] {
           manager: deps.manager,
           config,
           database: place.database,
-          policy: policyOf(config),
+          policy: pagePolicy(place.connectionId),
+          onSettingsChange,
           safeMode: readSafeMode,
         });
       }

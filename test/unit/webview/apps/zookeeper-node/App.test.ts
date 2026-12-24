@@ -67,6 +67,9 @@ async function open(
     if (answer instanceof Error) {
       throw answer;
     }
+    if (typeof answer === 'function') {
+      return (answer as (params: unknown) => unknown)(params) as never;
+    }
     return (answer ?? fallback) as never;
   };
   host.handle('refresh', reply('refresh', {}));
@@ -267,15 +270,6 @@ describe('ZooKeeper znode page: saving', () => {
       expect(sent(opened, 'save')).toHaveLength(1);
     });
     expect(sent(opened, 'save')[0]).toMatchObject({ value: { hex: 'ff00' } });
-  });
-
-  it('takes the server data when a fresh state arrives without a conflict', async () => {
-    const opened = await open(state());
-    await fireEvent.input(screen.getByLabelText('Value'), { target: { value: 'my draft' } });
-    opened.host.emit('state', state({ value: { text: 'server value' }, version: 4 }));
-    await waitFor(() => {
-      expect(screen.getByLabelText<HTMLTextAreaElement>('Value').value).toBe('server value');
-    });
   });
 });
 
@@ -480,6 +474,42 @@ describe('ZooKeeper znode page: the ACL editor (V13.27)', () => {
     await waitFor(() => {
       expect(screen.queryByTestId('acl-editor')).toBeNull();
     });
+  });
+
+  it('stays open while something else about the znode changes', async () => {
+    const opened = await open(state({ watching: true }));
+    await fireEvent.click(editButton());
+    await fireEvent.input(within(screen.getByTestId('acl-editor')).getByLabelText('Id'), {
+      target: { value: 'typed' },
+    });
+    opened.host.emit('state', state({ watching: true, version: 8, cversion: 4 }));
+    await flush();
+    expect(
+      within(screen.getByTestId('acl-editor')).getByLabelText<HTMLInputElement>('Id').value,
+    ).toBe('typed');
+  });
+
+  it('closes when the ACL is saved, and for another znode of the same name', async () => {
+    const opened = await open(state());
+    await fireEvent.click(editButton());
+    await fireEvent.click(screen.getByRole('button', { name: 'Save the ACL' }));
+    await waitFor(() => {
+      expect(screen.queryByTestId('acl-editor')).toBeNull();
+    });
+    opened.host.emit('state', state());
+    await fireEvent.click(editButton());
+    opened.host.emit('state', state({ czxid: '999' }));
+    await waitFor(() => {
+      expect(screen.queryByTestId('acl-editor')).toBeNull();
+    });
+  });
+
+  it('stays open when the change was not made', async () => {
+    await open(state(), 'en', { saveAcl: { saved: false } });
+    await fireEvent.click(editButton());
+    await fireEvent.click(screen.getByRole('button', { name: 'Save the ACL' }));
+    await flush();
+    expect(screen.queryByTestId('acl-editor')).not.toBeNull();
   });
 
   it('says the ACL changed meanwhile, and shows the one that is there now', async () => {
@@ -696,5 +726,157 @@ describe('ZooKeeper node page: the look (V13.37)', () => {
     expect(
       document.querySelector('.top-icon.tile.plain [data-driver="zookeeper"] svg'),
     ).not.toBeNull();
+  });
+});
+
+describe('ZooKeeper znode page: an unsaved text (V18)', () => {
+  const box = () => screen.getByLabelText<HTMLTextAreaElement>('Value');
+  const type = async (value: string) => {
+    await fireEvent.input(box(), { target: { value } });
+  };
+  const save = () => screen.getByRole<HTMLButtonElement>('button', { name: 'Save' });
+
+  it.each([false, true])(
+    'is gone once it is saved, and the next save goes from there (watching: %s)',
+    async (watching) => {
+      let next = 4;
+      const opened = await open(state({ watching }), 'en', {
+        save: (params: { value: { text: string } }) => {
+          opened.host.emit('state', state({ watching, value: params.value, version: next }));
+          return { saved: true };
+        },
+      });
+      await type('one');
+      await fireEvent.click(save());
+      await waitFor(() => {
+        expect(save().disabled).toBe(true);
+      });
+      expect(box().value).toBe('one');
+      expect(screen.queryByTestId('stale')).toBeNull();
+      next = 5;
+      await type('two');
+      expect(screen.queryByTestId('stale')).toBeNull();
+      await fireEvent.click(save());
+      await waitFor(() => {
+        expect(sent(opened, 'save')).toEqual([
+          { value: { text: 'one' }, version: 3 },
+          { value: { text: 'two' }, version: 4 },
+        ]);
+      });
+    },
+  );
+
+  it('keeps what is typed while a save is on its way', async () => {
+    let answer: () => void = () => undefined;
+    const opened = await open(state(), 'en', {
+      save: async () =>
+        await new Promise((resolve) => {
+          answer = () => {
+            opened.host.emit('state', state({ value: { text: 'one' }, version: 4 }));
+            resolve({ saved: true });
+          };
+        }),
+    });
+    await type('one');
+    await fireEvent.click(save());
+    await flush();
+    await type('one and more');
+    answer();
+    await waitFor(() => {
+      expect(save().disabled).toBe(false);
+    });
+    expect(box().value).toBe('one and more');
+    // The new version is the user's own: no warning, and the next save starts from it.
+    expect(screen.queryByTestId('stale')).toBeNull();
+    await fireEvent.click(save());
+    await flush();
+    expect(sent(opened, 'save')[1]).toEqual({ value: { text: 'one and more' }, version: 4 });
+  });
+
+  it.each([false, true])(
+    'gives way to the server when the user reads again (watching: %s)',
+    async (watching) => {
+      const opened = await open(state({ watching }), 'en', {
+        refresh: () => {
+          opened.host.emit('state', state({ watching, value: { text: 'theirs' }, version: 4 }));
+          return {};
+        },
+      });
+      await type('my draft');
+      await fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+      await waitFor(() => {
+        expect(box().value).toBe('theirs');
+      });
+      expect(screen.queryByTestId('stale')).toBeNull();
+      expect(save().disabled).toBe(true);
+    },
+  );
+
+  it('gives way to the server from the conflict as well', async () => {
+    const opened = await open(state(), 'en', {
+      save: () => {
+        opened.host.emit('state', state({ value: { text: 'theirs' }, version: 4, conflict: true }));
+        return { saved: false };
+      },
+      refresh: () => {
+        opened.host.emit('state', state({ value: { text: 'theirs' }, version: 4 }));
+        return {};
+      },
+    });
+    await type('my draft');
+    await fireEvent.click(save());
+    await screen.findByTestId('conflict');
+    expect(box().value).toBe('my draft');
+    await fireEvent.click(screen.getByRole('button', { name: 'Load the server data' }));
+    await waitFor(() => {
+      expect(box().value).toBe('theirs');
+    });
+    expect(screen.queryByTestId('conflict')).toBeNull();
+  });
+
+  it('stays through a new child, without a warning', async () => {
+    const opened = await open(state());
+    await type('my draft');
+    opened.host.emit('state', state({ children: ['new'], numChildren: 1, cversion: 9 }));
+    await flush();
+    expect(box().value).toBe('my draft');
+    expect(screen.queryByTestId('stale')).toBeNull();
+    await fireEvent.click(save());
+    await flush();
+    expect(sent(opened, 'save')).toEqual([{ value: { text: 'my draft' }, version: 3 }]);
+  });
+
+  it('stays, with a warning, when the value changed meanwhile without a watch', async () => {
+    const opened = await open(state());
+    await type('my draft');
+    opened.host.emit('state', state({ value: { text: 'theirs' }, version: 4 }));
+    expect((await screen.findByTestId('stale')).textContent).toContain('version 4');
+    expect(box().value).toBe('my draft');
+  });
+
+  it('stays when its hex is not finished yet, which cannot be saved', async () => {
+    const opened = await open(state({ value: { text: '', hex: 'ff' } }));
+    await type('ff 0');
+    expect(save().disabled).toBe(true);
+    opened.host.emit('state', state({ value: { text: '', hex: 'ff' } }));
+    await flush();
+    expect(box().value).toBe('ff 0');
+  });
+
+  it('is not kept for a new one after the user deleted it', async () => {
+    const opened = await open(state(), 'en', {
+      deleteNode: () => {
+        opened.host.emit('state', state({ exists: false, value: undefined, version: 0 }));
+        return { deleted: true };
+      },
+    });
+    await type('my draft');
+    await fireEvent.click(screen.getByRole('button', { name: 'Delete the znode' }));
+    await screen.findByTestId('gone');
+    expect(screen.queryByTestId('stale')).toBeNull();
+    await flush();
+    await fireEvent.click(screen.getByRole('button', { name: 'Create the znode' }));
+    await flush();
+    expect(sent(opened, 'save')).toEqual([{ value: { text: '' }, version: 0 }]);
   });
 });

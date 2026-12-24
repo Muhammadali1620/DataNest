@@ -3,7 +3,8 @@ import { DbError } from '../../../../src/core/errors';
 import type { RedisReply } from '../../../../src/drivers/redis-driver';
 import { type ConsoleQuestion, RedisConsole } from '../../../../src/services/redis/console';
 import type { SafeMode } from '../../../../src/services/safe-mode';
-import type { WritePolicy } from '../../../../src/services/write-policy';
+import { livePolicy, type WritePolicy } from '../../../../src/services/write-policy';
+import type { ConnectionConfig } from '../../../../src/shared/connection';
 import { bulk, FakeRedisSession } from '../../../helpers/fake-redis';
 
 /** COMMAND INFO of a few commands as Redis 7 describes them. */
@@ -192,5 +193,23 @@ describe('RedisConsole', () => {
     expect(session.scans[0]?.match).toBe('user:*');
     expect(await console.completeKeys('user:*')).toEqual(['user:*x']);
     expect(session.scans[1]?.match).toBe('user:\\**');
+  });
+});
+
+describe('RedisConsole of a connection that is edited', () => {
+  it('refuses writes from the moment the connection is read-only', async () => {
+    let config: ConnectionConfig = { id: 'c', name: 'Cache', driver: 'redis', host: 'h' };
+    const session = server();
+    const console = new RedisConsole({
+      session: () => Promise.resolve(session),
+      policy: livePolicy(() => config),
+      safeMode: () => 'off',
+      confirm: () => Promise.resolve(true),
+      onDatabase: () => undefined,
+    });
+    expect(await console.run('SET a 1')).toMatchObject({ error: false });
+    config = { ...config, readOnly: true };
+    expect(await console.run('SET a 2')).toMatchObject({ error: true });
+    expect(ran(session)).toHaveLength(1);
   });
 });

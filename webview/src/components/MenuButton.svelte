@@ -4,6 +4,7 @@
   import Icon from './Icon.svelte';
   import type { MenuItem } from './menu';
   import type { Tone } from './tone';
+  import { topLayer } from '../lib/top-layer';
 
   interface Props {
     items: readonly MenuItem<Id>[];
@@ -173,6 +174,7 @@
 {#if open}
   <div
     bind:this={menu}
+    use:topLayer
     id={menuId}
     class="menu fade-in"
     role="menu"

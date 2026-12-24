@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { syntaxOf, tokenize } from '../../../../src/core/sql/tokenizer';
 import {
   findVariables,
   substituteVariables,
@@ -169,6 +170,43 @@ describe('substituteVariables', () => {
       valueOf,
     );
     expect(result.text).toBe('SELECT 42');
+  });
+
+  describe('a negative value after an operator', () => {
+    const fill = (sql: string, value = '-5'): string =>
+      substituteVariables(sql, findVariables(sql), () => value).text;
+
+    it('never makes a comment out of two minus signs', () => {
+      const sql = 'DELETE FROM t WHERE balance > 10-:x AND closed = 1';
+      const text = fill(sql);
+      expect(text).toBe('DELETE FROM t WHERE balance > 10- -5 AND closed = 1');
+      expect(tokenize(text, syntaxOf('postgres')).some((token) => token.kind === 'comment')).toBe(
+        false,
+      );
+      expect(fill('SELECT 1-${x}')).toBe('SELECT 1- -5');
+    });
+
+    it('keeps the minus out of an operator of PostgreSQL', () => {
+      expect(fill('SELECT a %:x')).toBe('SELECT a % -5');
+      expect(fill('SELECT a |:x')).toBe('SELECT a | -5');
+    });
+
+    it('adds nothing where nothing can go wrong', () => {
+      expect(fill('WHERE a = :x')).toBe('WHERE a = -5');
+      expect(fill('WHERE a=:x')).toBe('WHERE a=-5');
+      expect(fill('WHERE f(:x)')).toBe('WHERE f(-5)');
+      expect(fill('SELECT 10-:x', '5')).toBe('SELECT 10-5');
+      expect(fill('SELECT 10-:x', "'-5'")).toBe("SELECT 10-'-5'");
+    });
+
+    it('still maps positions back', () => {
+      const sql = 'SELECT 1-:x FROM missing';
+      const result = substituteVariables(sql, findVariables(sql), () => '-5');
+      expect(result.text).toBe('SELECT 1- -5 FROM missing');
+      expect(result.toSource(result.text.indexOf('-5'))).toBe(sql.indexOf(':x'));
+      expect(result.toSource(result.text.indexOf('missing'))).toBe(sql.indexOf('missing'));
+      expect(result.toSource(result.text.length)).toBe(sql.length);
+    });
   });
 
   it('maps past an empty value to past its variable, and never below zero', () => {

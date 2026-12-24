@@ -3,6 +3,7 @@
 // the tree when a key appears or goes.
 
 import * as vscode from 'vscode';
+import type { Disposable } from '../../core/disposable';
 import type { Logger } from '../../core/logging/logger';
 import { changeVerdict, type WritePolicy } from '../../services/write-policy';
 import {
@@ -13,6 +14,7 @@ import {
 import { type RedisKeyRef, redisKeyId } from '../../shared/redis-key';
 import { RpcPeer } from '../../shared/rpc';
 import type { EtcdKeyModel } from './etcd-key-model';
+import { followPolicy, type SettingsEvent } from './policy-follower';
 import { createWebviewAppPanel, webviewTransport } from './webview-panel';
 
 /** What happened to a key, so the tree can follow. */
@@ -28,7 +30,9 @@ export interface EtcdKeyPanelDeps {
   readonly logger: Logger;
   readonly connectionId: string;
   readonly model: EtcdKeyModel;
+  /** The policy of the moment (`livePolicy`): the connection may be edited while this is open. */
   readonly policy: WritePolicy;
+  readonly onSettingsChange: SettingsEvent;
   readonly onChanged: (change: EtcdKeyChange) => void;
   /** Start watching every key below this one as soon as the page has read it (V13.35). */
   readonly watchPrefix?: boolean;
@@ -49,6 +53,7 @@ export class EtcdKeyPanel implements vscode.Disposable {
   private readonly rpc: RpcPeer<EtcdKeyProtocol['host'], EtcdKeyProtocol['webview']>;
   private readonly log: Logger;
   private state: EtcdKeyState | undefined;
+  private readonly following: Disposable;
   private disposed = false;
   private timer: ReturnType<typeof setInterval> | undefined;
 
@@ -169,6 +174,11 @@ export class EtcdKeyPanel implements vscode.Disposable {
         this.rpc.emit('state', this.state);
       }
     });
+    this.following = followPolicy(deps.policy, deps.onSettingsChange, () => {
+      if (this.state !== undefined) {
+        this.push(deps.model.state());
+      }
+    });
     this.panel.onDidDispose(() => {
       this.dispose();
     });
@@ -211,6 +221,7 @@ export class EtcdKeyPanel implements vscode.Disposable {
       return;
     }
     this.disposed = true;
+    this.following.dispose();
     this.deps.model.stopWatch();
     if (this.timer !== undefined) {
       clearInterval(this.timer);

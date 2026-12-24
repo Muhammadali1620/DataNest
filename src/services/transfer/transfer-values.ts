@@ -23,17 +23,10 @@ export function toUtc(text: string): string | undefined {
     const digits = zone.slice(1).replace(':', '');
     offset = sign * (Number(digits.slice(0, 2)) * 60 + Number(digits.slice(2, 4) || '0'));
   }
-  const at = new Date(
-    Date.UTC(
-      Number(year),
-      Number(month) - 1,
-      Number(day),
-      Number(hour),
-      Number(minute),
-      Number(second ?? '0'),
-    ) -
-      offset * 60_000,
-  );
+  // `Date.UTC` takes the years 0 to 99 for 1900 to 1999, and 0001-01-01 is a common "no date".
+  const at = new Date(0);
+  at.setUTCFullYear(Number(year), Number(month) - 1, Number(day));
+  at.setUTCHours(Number(hour), Number(minute) - offset, Number(second ?? '0'));
   return (
     `${pad(at.getUTCFullYear(), 4)}-${pad(at.getUTCMonth() + 1)}-${pad(at.getUTCDate())} ` +
     `${pad(at.getUTCHours())}:${pad(at.getUTCMinutes())}:${pad(at.getUTCSeconds())}${fraction ?? ''}`

@@ -570,7 +570,8 @@
   }
 
   .top-text {
-    flex: 1;
+    /* Room for a collection's name: with less, the buttons go to a row of their own. */
+    flex: 1 1 200px;
     min-width: 0;
   }
 

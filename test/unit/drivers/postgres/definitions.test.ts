@@ -99,6 +99,49 @@ describe('readPgDefinition: views', () => {
     ]);
   });
 
+  it('writes the options of a view, which replacing it without them would take away', async () => {
+    const { read, asked } = catalog({
+      [RELATION]: [
+        [
+          '9',
+          'v',
+          'p',
+          null,
+          ' SELECT 1 AS one;',
+          null,
+          'shop',
+          "security_invoker='true', check_option='local'",
+        ],
+      ],
+    });
+    expect(await readPgDefinition(read, { kind: 'view', name: 'v' })).toEqual([
+      `CREATE OR REPLACE VIEW "public"."v" WITH (security_invoker='true', check_option='local') AS\nSELECT 1 AS one`,
+    ]);
+    expect(asked[0]?.sql).toContain('pg_options_to_table(c.reloptions)');
+  });
+
+  it('writes the storage options of a materialized view', async () => {
+    const { read } = catalog({
+      [RELATION]: [['9', 'm', 'p', null, ' SELECT 2;', null, 'shop', "fillfactor='70'"]],
+    });
+    expect(await readPgDefinition(read, { kind: 'view', name: 'mv' })).toEqual([
+      `CREATE MATERIALIZED VIEW "public"."mv" WITH (fillfactor='70') AS\nSELECT 2`,
+    ]);
+  });
+
+  it('does not ask CockroachDB for options it does not keep', async () => {
+    const { read, asked } = catalog({
+      [RELATION]: [['9', 'v', 'p', null, 'SELECT 1', null, 'shop', null]],
+    });
+    const cockroach = Object.assign(read, {
+      server: { flavor: 'cockroach' as const, version: 130_000 },
+    });
+    expect(await readPgDefinition(cockroach, { kind: 'view', name: 'v' })).toEqual([
+      'CREATE OR REPLACE VIEW "public"."v" AS\nSELECT 1',
+    ]);
+    expect(asked[0]?.sql).not.toContain('pg_options_to_table');
+  });
+
   it('writes a materialized view with its indexes', async () => {
     const { read } = catalog({
       [RELATION]: [['9', 'm', 'p', null, ' SELECT 2;', null]],

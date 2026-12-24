@@ -15,6 +15,7 @@ import {
   TextRows,
   usedDatabase,
 } from '../../../../src/drivers/clickhouse/session';
+import { splitStatements } from '../../../../src/core/sql/split';
 import type { ResolvedConnectionConfig } from '../../../../src/shared/connection';
 
 const config: ResolvedConnectionConfig = {
@@ -93,6 +94,31 @@ describe('usedDatabase', () => {
     expect(usedDatabase('USE `my db`')).toBe('my db');
     expect(usedDatabase('USE `a\\`b`')).toBe('a`b');
     expect(usedDatabase('USE "x.y"')).toBe('x.y');
+    expect(usedDatabase('USE `a``b`')).toBe('a`b');
+    expect(usedDatabase('USE DATABASE shop')).toBe('shop');
+    expect(usedDatabase('USE database')).toBe('database');
+  });
+
+  // The statement of a script keeps the comments around it; missing the USE because of one
+  // sent every later statement to the old database.
+  it.each([
+    '-- switch to staging\nUSE staging',
+    '/* first */ USE /* then */ staging',
+    '# note\nUSE staging',
+    'USE staging -- from here on',
+    'USE staging; -- from here on',
+    '\n\n  USE\n  staging\n',
+  ])('sees through comments and line breaks: %j', (sql) => {
+    expect(usedDatabase(sql)).toBe('staging');
+  });
+
+  it('finds the USE of a script in every statement it is in', () => {
+    const script = '-- to staging\nUSE staging;\nTRUNCATE TABLE events;\nUSE `prod` -- back\n;';
+    expect(splitStatements(script, 'clickhouse').map((s) => usedDatabase(s.text))).toEqual([
+      'staging',
+      undefined,
+      'prod',
+    ]);
   });
 
   it('is undefined for anything else', () => {
@@ -100,6 +126,12 @@ describe('usedDatabase', () => {
     expect(usedDatabase('USE')).toBeUndefined();
     expect(usedDatabase('USE a b')).toBeUndefined();
     expect(usedDatabase('USER x')).toBeUndefined();
+    expect(usedDatabase('')).toBeUndefined();
+    expect(usedDatabase('-- USE staging')).toBeUndefined();
+    expect(usedDatabase("USE 'x'")).toBeUndefined();
+    expect(usedDatabase('USE `open')).toBeUndefined();
+    expect(usedDatabase('USE DATABASE a b')).toBeUndefined();
+    expect(usedDatabase("SELECT 'USE staging'")).toBeUndefined();
   });
 });
 

@@ -64,6 +64,12 @@ export const DEFAULT_VIEW: GridView = {
 
 export const VIEW_STORAGE_KEY = 'datanest.grid.view';
 
+/**
+ * Written with a stored view. Before it, dragging columns was off by default and every saved
+ * view carried that `false`, so an unmarked one says nothing about what the user wants (V18.4).
+ */
+const VIEW_VERSION = 2;
+
 function oneOf<T>(value: unknown, allowed: readonly T[], fallback: T): T {
   return allowed.includes(value as T) ? (value as T) : fallback;
 }
@@ -123,9 +129,17 @@ export function loadView(
 ): GridView {
   try {
     const text = storage?.getItem(VIEW_STORAGE_KEY);
-    return text === null || text === undefined
-      ? defaultView(look)
-      : normalizeView(JSON.parse(text), look);
+    if (text === null || text === undefined) {
+      return defaultView(look);
+    }
+    const stored: unknown = JSON.parse(text);
+    const view = normalizeView(stored, look);
+    const marked =
+      typeof stored === 'object' &&
+      stored !== null &&
+      'version' in stored &&
+      stored.version === VIEW_VERSION;
+    return marked ? view : { ...view, draggableColumns: DEFAULT_VIEW.draggableColumns };
   } catch {
     return defaultView(look);
   }
@@ -142,6 +156,7 @@ export function saveView(
 ): void {
   const { rowHeight, maxColumnWidth, ...rest } = view;
   const own = {
+    version: VIEW_VERSION,
     ...rest,
     ...(rowHeight === look.rowHeight ? {} : { rowHeight }),
     ...(maxColumnWidth === look.maxColumnWidth ? {} : { maxColumnWidth }),

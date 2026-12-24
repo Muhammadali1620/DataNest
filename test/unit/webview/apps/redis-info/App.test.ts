@@ -125,6 +125,23 @@ describe('Redis server info page', () => {
     expect(meter?.style.width).toBe('50%');
   });
 
+  it('says that the server is silent, and can be asked again (V18)', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const host = await open();
+      const refresh = vi.fn(async () => await new Promise<Record<string, never>>(() => undefined));
+      host.handle('refresh', refresh);
+      const button = screen.getByRole<HTMLButtonElement>('button', { name: 'Refresh' });
+      await fireEvent.click(button);
+      expect(button.disabled).toBe(true);
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(screen.getByRole('alert').textContent).toContain('has not answered for 30 s');
+      expect(button.disabled).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('reads again on Refresh, and shows a failure', async () => {
     const host = await open();
     const refresh = vi.fn(() => {

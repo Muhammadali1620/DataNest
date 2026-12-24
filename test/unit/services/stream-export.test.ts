@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { Driver, ResultColumn, Session } from '../../../src/drivers/driver';
+import { mssqlDialect } from '../../../src/drivers/mssql/dialect';
 import { postgresDialect } from '../../../src/drivers/postgres/dialect';
 import { INSERT_ROWS } from '../../../src/services/dump-script';
 import type { ExportFormat } from '../../../src/services/result-export';
@@ -255,5 +256,72 @@ describe('StreamExporter', () => {
     const seen: number[] = [];
     await harness.export('csv', { onProgress: (rows) => seen.push(rows) });
     expect(seen).toEqual([2]);
+  });
+});
+
+describe('StreamExporter on a session it was given', () => {
+  it('reads there and leaves the session to its owner', async () => {
+    const harness = new Harness(COLUMNS, ROWS);
+    const own = new FakeSession({ id: 'c', name: 'c', driver: 'postgres' });
+    own.columns = [{ name: 'x' }];
+    own.rows = [[7]];
+    await harness.export('csv', { session: own });
+    expect(harness.sink.text).toBe('x\r\n7\r\n');
+    expect(own.executed).toEqual(['SELECT * FROM t']);
+    expect(harness.session.executed).toEqual([]);
+    expect(harness.released).toEqual([]);
+  });
+
+  async function inTransaction() {
+    const harness = new Harness(COLUMNS, ROWS);
+    const own = new FakeSession({ id: 'c', name: 'c', driver: 'postgres' });
+    own.tracksTransactions = true;
+    for await (const _event of own.execute('BEGIN')) {
+      // drained
+    }
+    own.executed.length = 0;
+    return { harness, own };
+  }
+
+  it('reads behind a savepoint while the user has a transaction open', async () => {
+    const { harness, own } = await inTransaction();
+    await harness.export('csv', { session: own });
+    expect(own.executed).toEqual([
+      'SAVEPOINT datanest_export',
+      'SELECT * FROM t',
+      'RELEASE SAVEPOINT datanest_export',
+    ]);
+  });
+
+  it('goes back to the savepoint when the read fails, so the transaction lives on', async () => {
+    const { harness, own } = await inTransaction();
+    own.failExecuteWhen = (sql) => sql.startsWith('SELECT');
+    await expect(harness.export('csv', { session: own })).rejects.toThrow(/Not allowed/u);
+    expect(own.executed.at(-1)).toBe('ROLLBACK TO SAVEPOINT datanest_export');
+  });
+
+  it('reports the failed read, not the savepoint that failed after it', async () => {
+    const { harness, own } = await inTransaction();
+    own.failExecuteWhen = (sql) => !sql.startsWith('SAVEPOINT');
+    await expect(harness.export('csv', { session: own })).rejects.toThrow('Not allowed: SELECT');
+  });
+
+  it('releases no savepoint where the server has no word for it', async () => {
+    const { harness, own } = await inTransaction();
+    harness.driver.dialect = mssqlDialect;
+    await harness.export('csv', { session: own });
+    expect(own.executed).toEqual(['SAVE TRANSACTION datanest_export', 'SELECT * FROM t']);
+  });
+
+  it('writes SQL under the names of the table, without computed and repeated columns', async () => {
+    const harness = new Harness(
+      [{ name: 'a' }, { name: 'sum' }, { name: 'a2' }, { name: 'b' }],
+      [[1, 2, 1, 'x']],
+    );
+    await harness.export('sql', {
+      table: { name: 't' },
+      tableColumns: ['id', null, 'id', 'name'],
+    });
+    expect(harness.sink.text).toBe(`INSERT INTO "t" ("id", "name") VALUES\n(1, 'x');\n`);
   });
 });

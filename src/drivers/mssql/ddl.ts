@@ -122,5 +122,5 @@ export const mssqlDdl: SchemaDdl = {
         );
     }
   },
-  replaceObject: (object, statements) => mssqlReplaceObject(object, statements),
+  replaceObject: mssqlReplaceObject,
 };

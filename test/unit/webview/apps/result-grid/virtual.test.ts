@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { MAX_PAGE_SIZE } from '../../../../../src/shared/protocols/result-grid';
 import {
+  cellAtPoint,
+  edgeScroll,
   columnGeometry,
   columnLayout,
   rangeOf,
@@ -212,5 +214,44 @@ describe('rows with one row open', () => {
     const geometry = rowGeometry(10_000, 100, 20, 10, 0, last);
     expect(geometry.lastIndex).toBe(9);
     expect(geometry.totalHeight).toBe(260);
+  });
+});
+
+describe('cellAtPoint', () => {
+  const layout = columnLayout([100, 50, 200]);
+  const at = (x: number, y: number, scroll = { top: 0, left: 0 }, pinned = 0) =>
+    cellAtPoint({ x, y }, scroll, 20, 10, layout, pinned);
+
+  it('finds the cell under a point, scrolled or not', () => {
+    expect(at(0, 0)).toEqual({ row: 0, column: 0 });
+    expect(at(100, 20)).toEqual({ row: 1, column: 1 });
+    expect(at(99, 39)).toEqual({ row: 1, column: 0 });
+    expect(at(10, 5, { top: 60, left: 100 })).toEqual({ row: 3, column: 1 });
+  });
+
+  it('keeps to the nearest cell outside the grid', () => {
+    expect(at(-50, -50)).toEqual({ row: 0, column: 0 });
+    expect(at(9999, 9999)).toEqual({ row: 9, column: 2 });
+  });
+
+  it('knows that pinned columns do not scroll', () => {
+    expect(at(50, 0, { top: 0, left: 120 }, 1)).toEqual({ row: 0, column: 0 });
+    expect(at(110, 0, { top: 0, left: 120 }, 1)).toEqual({ row: 0, column: 2 });
+  });
+
+  it('gives the open row the space under it', () => {
+    const gap = { row: 1, extra: 100 };
+    expect(cellAtPoint({ x: 0, y: 90 }, { top: 0, left: 0 }, 20, 10, layout, 0, gap).row).toBe(1);
+    expect(cellAtPoint({ x: 0, y: 145 }, { top: 0, left: 0 }, 20, 10, layout, 0, gap).row).toBe(2);
+  });
+});
+
+describe('edgeScroll', () => {
+  it('scrolls only past the edges, faster further out, up to a limit', () => {
+    expect(edgeScroll(50, 10, 100)).toBe(0);
+    expect(edgeScroll(4, 10, 100)).toBe(-2);
+    expect(edgeScroll(130, 10, 100)).toBe(10);
+    expect(edgeScroll(5000, 10, 100)).toBe(60);
+    expect(edgeScroll(-5000, 10, 100)).toBe(-60);
   });
 });

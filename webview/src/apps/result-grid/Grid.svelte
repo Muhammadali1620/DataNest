@@ -16,7 +16,10 @@
   import { typeIcon } from './column-type';
   import { controlFor, type EditColumn, type EditorControl, initialText, isEditableColumn } from './edit-model';
   import { MIN_COLUMN_WIDTH, resizedWidths } from './columns';
+  import { rowsCovered, rowsOf } from '../../../../src/shared/cell-block';
   import {
+    blocksOf,
+    boxHas,
     type CellRef,
     extendTo,
     isFocused,
@@ -25,12 +28,23 @@
     navigate,
     selectAll,
     selectCell,
-    selectionBox,
+    selectionInfo,
     selectionSize,
     type Selection,
+    type SelectionBox,
     type SelectionInfo,
+    togglePicked,
   } from './selection';
-  import { columnGeometry, columnLayout, rangeOf, type RowGap, rowGeometry, rowTop } from './virtual';
+  import {
+    cellAtPoint,
+    columnGeometry,
+    columnLayout,
+    edgeScroll,
+    rangeOf,
+    type RowGap,
+    rowGeometry,
+    rowTop,
+  } from './virtual';
   import {
     DEFAULT_VIEW,
     type GridView,
@@ -334,6 +348,8 @@
   let drag = $state<Drag | undefined>(undefined);
 
   let selection = $state<Selection | undefined>(undefined);
+  /** Rectangles picked with Ctrl before the one in `selection`. */
+  let more = $state.raw<readonly SelectionBox[]>([]);
   /** True while the pointer is down on a cell, which extends the selection. */
   let selecting = $state(false);
 
@@ -345,6 +361,7 @@
     // A column moved from the keyboard keeps the focus, which went along with it.
     const kept = keepFocus;
     keepFocus = undefined;
+    more = [];
     selection =
       kept === undefined
         ? undefined
@@ -374,6 +391,7 @@
       { row, column: wanted === undefined ? 0 : Math.max(0, untrack(() => order).indexOf(wanted)) },
       { rowCount, columnCount: untrack(() => order).length },
     );
+    more = [];
     selection = cell;
     if (cell !== undefined) {
       scrollTo(cell.focus);
@@ -435,23 +453,21 @@
     });
   });
 
+  /** The selection as rows and the result columns it covers, hidden ones excluded. */
+  const info = $derived<SelectionInfo | undefined>(
+    selection === undefined ? undefined : selectionInfo({ active: selection, more }, orig),
+  );
   $effect(() => {
-    const current = selection;
+    const current = info;
     untrack(() => {
-      onSelectionChange?.(current === undefined ? undefined : infoOf(current));
+      onSelectionChange?.(current);
     });
   });
 
-  /** The selection as rows and the result columns it covers, hidden ones excluded. */
-  function infoOf(current: Selection): SelectionInfo {
-    const box = selectionBox(current);
-    return {
-      top: box.top,
-      bottom: box.bottom,
-      columns: Array.from({ length: box.right - box.left + 1 }, (_, offset) =>
-        orig(box.left + offset),
-      ),
-    };
+  function isPicked(row: number, position: number): boolean {
+    return (
+      isSelected(selection, row, position) || more.some((box) => boxHas(box, row, position))
+    );
   }
 
   const focusColumn = $derived(focusCell === undefined ? undefined : editColumn(focusCell.column));
@@ -460,11 +476,10 @@
 
   /** The rows the selection touches, top to bottom. */
   const selectedRows = $derived.by(() => {
-    if (selection === undefined) {
+    if (info === undefined) {
       return [];
     }
-    const box = selectionBox(selection);
-    return Array.from({ length: box.bottom - box.top + 1 }, (_, offset) => box.top + offset);
+    return rowsOf(blocksOf(info));
   });
 
   /** Rows ticked in the gutter; they win over the selection when there are any. */
@@ -533,7 +548,8 @@
     }
     event.preventDefault();
     // A click outside the selection moves the selection to the cell, as in a file manager.
-    if (!isSelected(selection, row, position)) {
+    if (!isPicked(row, position)) {
+      more = [];
       selection = selectCell({ row, column: position }, bounds);
     }
     viewport?.focus();
@@ -622,8 +638,8 @@
     const text = cellText(value ?? null);
     switch (action) {
       case 'copy':
-        if (selection !== undefined) {
-          onCopy(infoOf(selection));
+        if (info !== undefined) {
+          onCopy(info);
         }
         break;
       case 'edit':
@@ -750,17 +766,17 @@
   }
 
   /** More than one cell is selected: an edit then goes to all of them (V12.6). */
-  const spansMany = $derived(selection !== undefined && selectionSize(selection) > 1);
-  const spansRows = $derived(
-    selection !== undefined && selectionBox(selection).bottom > selectionBox(selection).top,
+  const spansMany = $derived(
+    selection !== undefined && (more.length > 0 || selectionSize(selection) > 1),
   );
+  const spansRows = $derived(info !== undefined && rowsCovered(blocksOf(info)) > 1);
 
   async function fillSelected(fill: FillSpec): Promise<void> {
-    const current = selection;
+    const current = info;
     if (current === undefined || onFill === undefined || editColumns === undefined) {
       return;
     }
-    actionError = await onFill(infoOf(current), fill);
+    actionError = await onFill(current, fill);
     viewport?.focus();
   }
 
@@ -786,15 +802,31 @@
     if (event.button !== 0) {
       return;
     }
-    if ((event.ctrlKey || event.metaKey) && follow(row, orig(position))) {
+    if (event.altKey && follow(row, orig(position))) {
+      more = [];
       selection = selectCell({ row, column: position }, bounds);
       viewport?.focus();
       return;
     }
-    selecting = true;
-    selection = event.shiftKey
-      ? extendTo(selection, { row, column: position }, bounds)
-      : selectCell({ row, column: position }, bounds);
+    const cell = { row, column: position };
+    if (event.shiftKey) {
+      selection = extendTo(selection, cell, bounds);
+      selecting = true;
+    } else if (event.ctrlKey || event.metaKey) {
+      const next = togglePicked(
+        selection === undefined ? undefined : { active: selection, more },
+        cell,
+        bounds,
+      );
+      // Taking a cell out is a click; only a cell that was added can be dragged on.
+      selecting = next !== undefined && isFocused(next.active, row, position);
+      more = next?.more ?? [];
+      selection = next?.active;
+    } else {
+      more = [];
+      selection = selectCell(cell, bounds);
+      selecting = true;
+    }
     viewport?.focus();
   }
 
@@ -816,7 +848,73 @@
 
   function endSelect(): void {
     selecting = false;
+    clearInterval(edgeTimer);
+    edgeTimer = undefined;
   }
+
+  /** Where the pointer is while cells are being dragged over, and the timer of a drag past the edge. */
+  let pointer = { x: 0, y: 0 };
+  let edgeTimer: ReturnType<typeof setInterval> | undefined;
+  const EDGE_INTERVAL_MS = 30;
+
+  /** How far one step scrolls when the pointer is past an edge of the cells; zeros inside them. */
+  function edgeStep(box: DOMRect): { x: number; y: number } {
+    return {
+      x: edgeScroll(pointer.x, box.left + ROW_NUMBER_WIDTH, box.left + width),
+      y: edgeScroll(pointer.y, box.top + HEADER_HEIGHT, box.top + height),
+    };
+  }
+
+  /** A drag that left the cells scrolls the grid after the pointer and goes on selecting. */
+  function followPointer(event: PointerEvent): void {
+    if (!selecting || viewport === undefined) {
+      return;
+    }
+    if (event.buttons === 0) {
+      // The button was let go outside the window, where nobody could hear it.
+      endSelect();
+      return;
+    }
+    pointer = { x: event.clientX, y: event.clientY };
+    const box = viewport.getBoundingClientRect();
+    const step = edgeStep(box);
+    if (box.height === 0 || (step.x === 0 && step.y === 0)) {
+      clearInterval(edgeTimer);
+      edgeTimer = undefined;
+    } else {
+      edgeTimer ??= setInterval(dragPastEdge, EDGE_INTERVAL_MS);
+    }
+  }
+
+  function dragPastEdge(): void {
+    if (!selecting || viewport === undefined) {
+      endSelect();
+      return;
+    }
+    const box = viewport.getBoundingClientRect();
+    const step = edgeStep(box);
+    viewport.scrollTop += step.y;
+    viewport.scrollLeft += step.x;
+    const inside = (value: number, from: number, to: number): number =>
+      Math.max(from, Math.min(value, to));
+    const cell = cellAtPoint(
+      {
+        x: inside(pointer.x - box.left - ROW_NUMBER_WIDTH, 0, width - ROW_NUMBER_WIDTH - 1),
+        y: inside(pointer.y - box.top - HEADER_HEIGHT, 0, height - HEADER_HEIGHT - 1),
+      },
+      { top: viewport.scrollTop, left: viewport.scrollLeft },
+      ROW_HEIGHT,
+      rowCount,
+      layout,
+      pinned,
+      gap,
+    );
+    selection = extendTo(selection, cell, bounds);
+  }
+
+  $effect(() => () => {
+    clearInterval(edgeTimer);
+  });
 
   function onKeyDown(event: KeyboardEvent): void {
     const modifier = event.ctrlKey || event.metaKey;
@@ -854,6 +952,7 @@
       if (target >= 0 && target < order.length && sameGroup(focusCell.column, orig(target))) {
         const row = focusCell.row;
         onShiftColumn(focusCell.column, delta);
+        more = [];
         // A new order is a new key, which clears the selection: keep the cell for that.
         keepFocus = { row, column: target };
         selection = selectCell({ row, column: target }, bounds);
@@ -876,9 +975,9 @@
       return;
     }
     if (modifier && (event.key === 'c' || event.key === 'C')) {
-      if (selection !== undefined) {
+      if (info !== undefined) {
         event.preventDefault();
-        onCopy(infoOf(selection));
+        onCopy(info);
       }
       return;
     }
@@ -889,6 +988,7 @@
     }
     if (modifier && (event.key === 'a' || event.key === 'A')) {
       event.preventDefault();
+      more = [];
       selection = selectAll(bounds);
       return;
     }
@@ -923,6 +1023,9 @@
       return;
     }
     event.preventDefault();
+    if (!event.shiftKey) {
+      more = [];
+    }
     selection = navigate(selection, event.key, bounds, {
       extend: event.shiftKey,
       jump: modifier,
@@ -1008,6 +1111,8 @@
     onResize(index, Math.max(MIN_COLUMN_WIDTH, Math.round(name.length * 8.4 + 26)));
   }
 </script>
+
+<svelte:window onpointermove={followPointer} onpointerup={endSelect} onpointercancel={endSelect} />
 
 {#if editColumns !== undefined}
   <div class="editbar" data-testid="editbar" role="toolbar" aria-label={t('grid.editToolbar')}>
@@ -1113,8 +1218,6 @@
   bind:this={viewport}
   onscroll={onScroll}
   onkeydown={onKeyDown}
-  onpointerup={endSelect}
-  onpointerleave={endSelect}
   role="grid"
   aria-label={label}
   aria-describedby={`${uid}-keys`}
@@ -1249,6 +1352,8 @@
     class:drop-target={dropBefore === index}
     class:drop-end={dropAtEnd && dragging !== undefined && sameGroup(dragging, index) && (position === pinned - 1 || position === order.length - 1)}
     class:dragged={dragging === index}
+    class:draggable={view.draggableColumns}
+    draggable={view.draggableColumns && onMoveColumn !== undefined}
     role="columnheader"
     tabindex="-1"
     aria-colindex={position + 2}
@@ -1258,6 +1363,21 @@
       ? ` left: ${ROW_NUMBER_WIDTH + (layout.offsets[position] ?? 0)}px;`
       : ''}"
     title={columns[index]?.dataType ?? columns[index]?.name ?? ''}
+    ondragstart={(event) => {
+      if (drag !== undefined) {
+        // The pointer has the separator: this is a resize, not a move.
+        event.preventDefault();
+        return;
+      }
+      dragging = index;
+      const transfer = event.dataTransfer;
+      // A test environment may have no data transfer at all.
+      transfer?.setData('text/plain', columns[index]?.name ?? '');
+      if (transfer) {
+        transfer.effectAllowed = 'move';
+      }
+    }}
+    ondragend={endDrag}
     ondragover={(event) => {
       aimDrag(event, position);
     }}
@@ -1276,18 +1396,6 @@
     <button
       type="button"
       class="name"
-      class:draggable={view.draggableColumns}
-      draggable={view.draggableColumns && onMoveColumn !== undefined}
-      ondragstart={(event) => {
-        dragging = index;
-        const transfer = event.dataTransfer;
-        // A test environment may have no data transfer at all.
-        transfer?.setData('text/plain', columns[index]?.name ?? '');
-        if (transfer) {
-          transfer.effectAllowed = 'move';
-        }
-      }}
-      ondragend={endDrag}
       tabindex="-1"
       onclick={() => {
         onSort(index);
@@ -1381,11 +1489,11 @@
     id={cellId(index, position)}
     aria-colindex={position + 2}
     data-column={column}
-    aria-selected={isSelected(selection, index, position)}
+    aria-selected={isPicked(index, position)}
     tabindex={-1}
     class:null={cell.isNull}
     class:numeric={cell.numeric}
-    class:selected={isSelected(selection, index, position)}
+    class:selected={isPicked(index, position)}
     class:focused={isFocused(selection, index, position)}
     class:changed={mark !== undefined}
     class:defaulted={mark === 'default'}
@@ -1526,6 +1634,8 @@
     flex: 1;
     overflow: auto;
     outline: none;
+    /* A drag picks cells, not letters: with text selected the next drag would carry the text away. */
+    user-select: none;
   }
 
   .canvas {
@@ -1603,11 +1713,13 @@
     opacity: 0.45;
   }
 
-  .name.draggable {
+  .head.draggable,
+  .head.draggable .name {
     cursor: grab;
   }
 
-  .name.draggable:active {
+  .head.draggable:active,
+  .head.draggable:active .name {
     cursor: grabbing;
   }
 
@@ -1631,6 +1743,9 @@
     padding: 0 8px 0 12px;
     font-weight: 600;
     line-height: 1.25;
+    /* Cut at the line, not before it, so the separator reaches it. */
+    overflow: clip;
+    overflow-clip-margin: border-box;
   }
 
   .label-box {
@@ -1790,8 +1905,9 @@
   .grip {
     position: absolute;
     top: 0;
-    right: -3px;
-    width: 7px;
+    /* Over the line itself: a press on it must resize, not carry the column away. */
+    right: -1px;
+    width: 8px;
     height: 100%;
     cursor: col-resize;
     touch-action: none;
@@ -1801,7 +1917,7 @@
     position: absolute;
     top: 4px;
     bottom: 4px;
-    left: 3px;
+    left: 6px;
     width: 1px;
     content: '';
     background: transparent;
@@ -1811,7 +1927,7 @@
   .grip:hover::after {
     top: 0;
     bottom: 0;
-    left: 2px;
+    left: 5px;
     width: 3px;
     background: var(--vscode-sash-hoverBorder, var(--vscode-focusBorder));
   }
@@ -1890,7 +2006,7 @@
     background: var(--vscode-list-inactiveSelectionBackground);
   }
 
-  .viewport:focus-visible .selected {
+  .viewport:focus .selected {
     background: var(--vscode-list-activeSelectionBackground);
     color: var(--vscode-list-activeSelectionForeground);
   }
@@ -2012,6 +2128,7 @@
     background: color-mix(in srgb, var(--vscode-focusBorder) 7%, var(--vscode-editor-background));
     border-bottom: 1px solid var(--dn-grid-line);
     box-sizing: border-box;
+    user-select: text;
   }
 
   .detail dl {

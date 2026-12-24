@@ -10,6 +10,7 @@ import { FileSink } from '../services/file-sink';
 import type { QueryHistory } from '../services/history';
 import type { MetadataCache } from '../services/metadata-cache';
 import type { SqlDumper } from '../services/sql-dump';
+import { livePolicy } from '../services/write-policy';
 import { isSqlDriver } from '../shared/connection';
 import type { ManagerSection } from '../shared/protocols/manager';
 import { pickConnection } from './connection-pick';
@@ -62,12 +63,15 @@ export function managerCommandHandlers(deps: ManagerCommandDeps): {
     };
     const driver = await deps.manager.driverOf(connectionId);
     const owner = ConnectionManager.taskOwner(`manager-${connectionId}`);
+    const policy = livePolicy(() => deps.store.get(connectionId));
     ManagerPanel.show({
       extensionUri: deps.extensionUri,
       logger: deps.logger,
       connectionId,
       connectionName: config.name,
-      production: config.production === true,
+      get production() {
+        return policy.production;
+      },
       start,
       model: new ManagerModel({
         connectionId,
@@ -84,7 +88,9 @@ export function managerCommandHandlers(deps: ManagerCommandDeps): {
           connectionName: config.name,
           driver: driverId,
           dialect: driver.dialect,
-          readOnly: config.readOnly === true,
+          get readOnly() {
+            return policy.readOnly;
+          },
           session: async () => await deps.manager.acquire(owner, { connectionId }),
         }),
       release: async () => {

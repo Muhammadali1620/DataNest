@@ -23,6 +23,7 @@
     hitForIndex,
     pointText,
     SERIES_COLORS,
+    tipPosition,
   } from './chart-view';
 
   interface Props {
@@ -368,7 +369,7 @@
             </svg>
           </div>
           {#if hit !== undefined && tipAt !== undefined}
-            <div class="tip fade-in" role="tooltip" style={`left: ${tipAt.x + 14}px; top: ${tipAt.y + 10}px`}>
+            <div class="tip fade-in" role="tooltip" style={tipPosition(tipAt, scene)}>
               <b>{data.labels[hit.index] === '' && data.folded !== undefined ? t('chart.other') : data.labels[hit.index]}</b>
               {#each data.series as series, seriesIndex (seriesIndex)}
                 {#if hit.series === undefined || hit.series === seriesIndex}
@@ -745,14 +746,15 @@
     border-radius: var(--dn-radius);
     box-shadow: var(--dn-shadow);
     font-size: var(--dn-font-small);
-    white-space: nowrap;
+    /* A long series name wraps in the room there is rather than leaving the chart. */
+    overflow-wrap: anywhere;
     pointer-events: none;
   }
 
   .tip-row {
     display: flex;
     gap: 6px;
-    align-items: center;
+    align-items: baseline;
   }
 
   .swatch {

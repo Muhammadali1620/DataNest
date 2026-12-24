@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, expectTypeOf, it, vi } from 'vitest';
 import {
+  answerWithin,
   DEFAULT_RPC_TIMEOUT_MS,
   defineProtocol,
   parseRpcMessage,
@@ -309,12 +310,12 @@ describe('RpcPeer requests', () => {
     expect(webviewProblems).toEqual(['Dropped a response to unknown request 1']);
   });
 
-  it('waits 30 seconds by default', async () => {
+  it('gives a page 30 seconds to answer the host: a hidden page is unloaded', async () => {
     vi.useFakeTimers();
-    const { webview, transports } = setup();
-    transports.webview.peer = undefined; // nobody answers
+    const { host, transports } = setup();
+    transports.host.peer = undefined; // nobody answers
     let settled = false;
-    const pending = webview.request('add', { a: 1, b: 1 }).catch(() => {
+    const pending = host.request('echo', { text: 'x' }).catch(() => {
       settled = true;
     });
     await vi.advanceTimersByTimeAsync(DEFAULT_RPC_TIMEOUT_MS - 1);
@@ -324,12 +325,76 @@ describe('RpcPeer requests', () => {
     expect(settled).toBe(true);
   });
 
-  it('clears the timer when the answer arrives', async () => {
+  it('lets a page wait for the host as long as it takes, without a timer', async () => {
     vi.useFakeTimers();
     const { host, webview } = setup();
-    host.handle('add', ({ a, b }) => ({ sum: a + b }));
-    await webview.request('add', { a: 1, b: 1 });
+    let finish: (value: { done: number }) => void = () => undefined;
+    host.handle(
+      'slow',
+      async () =>
+        await new Promise((resolve) => {
+          finish = resolve;
+        }),
+    );
+    const settled = vi.fn();
+    const pending = webview.request('slow', { ms: 1 });
+    void pending.then(settled, settled);
     expect(vi.getTimerCount()).toBe(0);
+    // Ten hours: a dump, or a dialog left open.
+    await vi.advanceTimersByTimeAsync(36_000_000);
+    expect(settled).not.toHaveBeenCalled();
+    finish({ done: 7 });
+    await expect(pending).resolves.toEqual({ done: 7 });
+  });
+
+  it('rejects a request that waits without a limit when the peer is disposed', async () => {
+    const { webview, transports } = setup();
+    transports.webview.peer = undefined; // nobody answers
+    const pending = rejection(webview.request('slow', { ms: 1 }));
+    webview.dispose();
+    await expect(pending).resolves.toMatchObject({ code: 'disposed' });
+  });
+
+  it('cuts an error text the other side would drop, so the request still ends', async () => {
+    const { host, webview, webviewProblems } = setup();
+    host.handle('fail', () => {
+      throw new Error('x'.repeat(25_000));
+    });
+    const error = await rejection(webview.request('fail', {}));
+    expect(error.message).toBe('x'.repeat(10_000));
+    expect(webviewProblems).toEqual([]);
+  });
+
+  it('clears the timer when the answer arrives', async () => {
+    vi.useFakeTimers();
+    const { host, webview } = setup({ timeoutMs: 1000 });
+    host.handle('add', ({ a, b }) => ({ sum: a + b }));
+    const answer = webview.request('add', { a: 1, b: 1 });
+    expect(vi.getTimerCount()).toBe(1);
+    await answer;
+    expect(vi.getTimerCount()).toBe(0);
+  });
+});
+
+describe('answerWithin', () => {
+  it('passes on an answer and a failure that come in time, and leaves no timer', async () => {
+    vi.useFakeTimers();
+    await expect(answerWithin(Promise.resolve(5), 'late')).resolves.toBe(5);
+    await expect(answerWithin(Promise.reject(new Error('refused')), 'late')).rejects.toThrow(
+      'refused',
+    );
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('stops waiting after the time given, 30 seconds by default', async () => {
+    vi.useFakeTimers();
+    const never = new Promise<number>(() => undefined);
+    const short = rejection(answerWithin(never, 'late', 1000));
+    await vi.advanceTimersByTimeAsync(1000);
+    await expect(short).resolves.toMatchObject({ code: 'timeout', message: 'late' });
+    const usual = rejection(answerWithin(never, 'late'));
+    await vi.advanceTimersByTimeAsync(DEFAULT_RPC_TIMEOUT_MS);
+    await expect(usual).resolves.toMatchObject({ code: 'timeout' });
   });
 });
 
@@ -565,7 +630,7 @@ describe('RpcPeer dispose', () => {
 
   it('clears timers of pending requests', async () => {
     vi.useFakeTimers();
-    const { webview } = setup();
+    const { webview } = setup({ timeoutMs: 1000 });
     const pending = rejection(webview.request('add', { a: 1, b: 1 }));
     webview.dispose();
     await pending;

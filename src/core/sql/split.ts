@@ -143,11 +143,12 @@ export function splitScript(
       atomic.open ||
       (batch.enabled && continuesWithElse(sql, tokens, index))
         ? undefined
-        : matchDelimiter(sql, token, delimiter);
+        : matchDelimiter(sql, token, delimiter, from);
     if (terminator !== undefined) {
-      push(from, token.start);
-      from = terminator;
-      index = tokenIndexAt(tokens, terminator, index);
+      push(from, terminator);
+      from = terminator + delimiter.length;
+      // A word may go on past the delimiter (`END$$SELECT`): it is then looked at again.
+      index = from < token.end ? index : tokenIndexAt(tokens, from, index);
       continue;
     }
     index++;
@@ -245,14 +246,34 @@ function isExecutableComment(text: string, token: Token): boolean {
 }
 
 /**
- * A delimiter may be several characters (`//`, `$$`). Punctuation tokens are one
- * character each, so the match is checked against the source text.
+ * Where the delimiter stands in this token, at or after `from`. It may be several characters
+ * (`//`, `$$`), and punctuation tokens are one character each, so the source text is checked.
+ *
+ * `$` is a letter of MySQL names, so `END$$` is one word to the scanner; the mysql client ends
+ * the statement there all the same, and scripts of phpMyAdmin are written that way. A
+ * delimiter of plain letters (`GO`) has to be a word of its own: it may be part of a name.
  */
-function matchDelimiter(sql: string, token: Token, delimiter: string): number | undefined {
-  if (token.kind !== 'punctuation' || !sql.startsWith(delimiter, token.start)) {
+function matchDelimiter(
+  sql: string,
+  token: Token,
+  delimiter: string,
+  from: number,
+): number | undefined {
+  if (token.kind === 'punctuation') {
+    return sql.startsWith(delimiter, token.start) ? token.start : undefined;
+  }
+  if (token.kind !== 'word' || delimiter === DEFAULT_DELIMITER) {
     return undefined;
   }
-  return token.start + delimiter.length;
+  if (!delimiter.includes('$')) {
+    return textOf(sql, token) === delimiter ? token.start : undefined;
+  }
+  for (let at = Math.max(from, token.start); at < token.end; at++) {
+    if (sql.startsWith(delimiter, at)) {
+      return at;
+    }
+  }
+  return undefined;
 }
 
 /** The index of the first token at or after `offset`, searching forward. */

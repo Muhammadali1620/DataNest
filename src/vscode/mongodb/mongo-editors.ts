@@ -11,7 +11,7 @@ import type { ConnectionStore } from '../../services/connection-store';
 import { listMongoDatabases } from '../../services/mongodb/catalog';
 import type { RunOutcome } from '../../services/mongodb/shell-run';
 import type { SafeMode } from '../../services/safe-mode';
-import { policyOf } from '../../services/write-policy';
+import { livePolicy, policyOf } from '../../services/write-policy';
 import { describeTarget } from '../../shared/connection';
 import { DocumentBindings } from '../editor/document-bindings';
 import { MongoDocumentsPanel } from '../panels/mongo-documents-panel';
@@ -296,7 +296,8 @@ export class MongoEditors implements vscode.Disposable, vscode.CodeLensProvider 
       database: result.database,
       collection: model.collection,
       model,
-      policy,
+      policy: livePolicy(() => this.deps.store.get(binding.connectionId)),
+      onSettingsChange: (listener) => this.deps.store.onDidChange(listener),
       results: {
         key: uri,
         title: vscode.l10n.t('Result: {0}', document.uri.path.split('/').pop() ?? ''),

@@ -1,5 +1,6 @@
 <script lang="ts">
   import Icon from '../../components/Icon.svelte';
+  import { topLayer } from '../../lib/top-layer';
   import { anchorBelow } from '../../lib/anchor';
   import IconButton from '../../components/IconButton.svelte';
   import type { Translate } from '../../lib/i18n';
@@ -51,7 +52,7 @@
   }
 </script>
 
-<div use:anchorBelow class="popover fade-in" role="dialog" aria-label={t('view.title')} data-testid="view-settings" tabindex="-1">
+<div use:topLayer use:anchorBelow class="popover fade-in" role="dialog" aria-label={t('view.title')} data-testid="view-settings" tabindex="-1">
   <div class="head">
     <Icon name="eye" size={16} />
     <h2>{t('view.title')}</h2>

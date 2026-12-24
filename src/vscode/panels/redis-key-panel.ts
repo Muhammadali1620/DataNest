@@ -3,6 +3,7 @@
 // rename, and tells the tree when a key appears, moves or goes.
 
 import * as vscode from 'vscode';
+import type { Disposable } from '../../core/disposable';
 import type { Logger } from '../../core/logging/logger';
 import { changeVerdict, type WritePolicy } from '../../services/write-policy';
 import { RpcPeer } from '../../shared/rpc';
@@ -13,6 +14,7 @@ import {
 } from '../../shared/protocols/redis-key';
 import { type RedisKeyRef, redisKeyId } from '../../shared/redis-key';
 import type { RedisKeyEdit, RedisKeyModel } from './redis-key-model';
+import { followPolicy, type SettingsEvent } from './policy-follower';
 import { createWebviewAppPanel, webviewTransport } from './webview-panel';
 
 /** What happened to a key, so the tree can follow. */
@@ -31,7 +33,9 @@ export interface RedisKeyPanelDeps {
   readonly connectionId: string;
   readonly database: number;
   readonly model: RedisKeyModel;
+  /** The policy of the moment (`livePolicy`): the connection may be edited while this is open. */
   readonly policy: WritePolicy;
+  readonly onSettingsChange: SettingsEvent;
   readonly onChanged: (change: RedisKeyChange) => void;
 }
 
@@ -49,6 +53,7 @@ export class RedisKeyPanel implements vscode.Disposable {
   private readonly rpc: RpcPeer<RedisKeyProtocol['host'], RedisKeyProtocol['webview']>;
   private readonly log: Logger;
   private state: RedisKeyState | undefined;
+  private readonly following: Disposable;
   private disposed = false;
 
   /** Opens the page of a key, or brings its open page forward and reads it again. */
@@ -167,6 +172,11 @@ export class RedisKeyPanel implements vscode.Disposable {
         this.rpc.emit('state', this.state);
       }
     });
+    this.following = followPolicy(deps.policy, deps.onSettingsChange, () => {
+      if (this.state !== undefined) {
+        this.push(deps.model.state());
+      }
+    });
     this.panel.onDidDispose(() => {
       this.dispose();
     });
@@ -177,6 +187,7 @@ export class RedisKeyPanel implements vscode.Disposable {
       return;
     }
     this.disposed = true;
+    this.following.dispose();
     for (const [id, panel] of RedisKeyPanel.open) {
       if (panel === this) {
         RedisKeyPanel.open.delete(id);

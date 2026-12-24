@@ -148,6 +148,56 @@ describe('readInfluxql', () => {
   });
 });
 
+describe('whole numbers past 2^53', () => {
+  const line = (value: string): string =>
+    `{"results":[{"series":[{"name":"m","columns":["time","v"],"values":[["2026-01-01T00:00:00Z",${value}]]}]}]}\n`;
+  const read = async (value: string) => {
+    const [table, row] = await events(line(value));
+    return {
+      type: table?.kind === 'table' ? table.columns[1]?.dataType : undefined,
+      cell: row?.kind === 'row' ? row.cells[1] : undefined,
+    };
+  };
+
+  it.each(['9007199254740993', '1766570000123456789', '-9223372036854775808'])(
+    'keeps every digit of %s',
+    async (text) => {
+      expect(await read(text)).toEqual({ type: 'integer', cell: { kind: 'bigint', text } });
+    },
+  );
+
+  it('leaves numbers a double holds as numbers, on the same path', async () => {
+    expect(await read('9007199254740991')).toEqual({ type: 'integer', cell: 9007199254740991 });
+    for (const text of ['0.12345678901234567', '1.2345678901234567e30']) {
+      expect(await read(text)).toMatchObject({ cell: Number(text) });
+    }
+  });
+
+  it('reads the rest of such a line as ever', async () => {
+    const found = await events(
+      '{"results":[{"series":[{"name":"m","tags":{"h":"a"},"columns":["time","n","ok","s","o"],' +
+        '"values":[["2026-01-01T00:00:00Z",null,true,"x",{"big":9007199254740993}]]}]}]}',
+    );
+    expect(found[1]).toEqual({
+      kind: 'row',
+      cells: [
+        { kind: 'datetime', text: '2026-01-01T00:00:00Z' },
+        null,
+        true,
+        'x',
+        { kind: 'json', text: '{"big":"9007199254740993"}' },
+        'a',
+      ],
+    });
+  });
+
+  it('says so when a line with a long number is not JSON', async () => {
+    await expect(events('{"results":9007199254740993')).rejects.toMatchObject({
+      code: 'internal',
+    });
+  });
+});
+
 describe('influxqlCell', () => {
   it('keeps numbers, booleans and null, and turns objects into JSON', () => {
     expect(influxqlCell(5, 'a')).toBe(5);

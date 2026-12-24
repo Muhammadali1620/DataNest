@@ -4,6 +4,7 @@
   import type { CodiconName } from '../../lib/codicons';
   import type { Translate } from '../../lib/i18n';
   import type { ExportFormatId, ExportScope } from './export-options';
+  import { topLayer } from '../../lib/top-layer';
 
 
   interface Props {
@@ -42,6 +43,7 @@
 </script>
 
 <div
+  use:topLayer
   class="modal-backdrop fade-in"
   role="presentation"
   onpointerdown={(event) => {

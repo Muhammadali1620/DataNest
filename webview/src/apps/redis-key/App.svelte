@@ -22,6 +22,7 @@
     type PageItem,
     type PageRequest,
     parseTtlSeconds,
+    sameBytes,
   } from './key-view';
 
   interface Props {
@@ -36,14 +37,23 @@
   let editing = $state<string | undefined>(undefined);
   let busy = $state(false);
   let error = $state<string | undefined>(undefined);
+  /** What the user typed as the string's value; undefined while its hex does not parse. */
   let stringDraft = $state<RedisValue | undefined>(undefined);
+  /** The user typed in the value box: no state but the answer to a save or a refresh replaces it. */
+  let stringEdited = $state(false);
+  /** The value the box was filled with, to tell when the server's is another one. */
+  let readValue = $state<RedisValue | undefined>(undefined);
+  /** The user asked to read again: the next state replaces what is typed. */
+  let takeServer = false;
+  /** The string being saved: a state that holds it is the answer to the save. */
+  let savingValue = $state<RedisValue | undefined>(undefined);
   let ttlText = $state('');
   let filterText = $state('');
   let renameText = $state('');
   /** When the state arrived, so the TTL counts down between reads. */
   let receivedAt = $state(0);
   let now = $state(Date.now());
-  /** Bumped on every state, so the value box starts over from the server's value. */
+  /** Bumped when the value box should start over from the server's value. */
   let version = $state(0);
   /** The tree of a RedisJSON key, to read again whatever it shows after the key was read. */
   let jsonView = $state<{ reload(): Promise<void> } | undefined>(undefined);
@@ -68,12 +78,15 @@
 
   onMount(() => {
     const subscription = rpc.on('state', (next) => {
+      const before = keyState?.key.text;
       keyState = next;
       receivedAt = Date.now();
       now = receivedAt;
-      version += 1;
-      stringDraft = undefined;
-      renameText = next.key.text;
+      takeString(next);
+      // A new name being typed stays, too, until the key has another one.
+      if (takeServer || next.key.text !== before) {
+        renameText = next.key.text;
+      }
       if (next.json !== undefined) {
         void jsonView?.reload();
       }
@@ -94,6 +107,75 @@
       clearInterval(timer);
     };
   });
+
+  /** The value box starts over from what the server has. */
+  function fillString(value: RedisValue | undefined): void {
+    version += 1;
+    stringDraft = undefined;
+    stringEdited = false;
+    readValue = value;
+  }
+
+  /**
+   * What a new state does to the value box. Text the user has not saved stays through a new
+   * TTL or name; it goes when the key is no string any more, when the user asked to read
+   * again, and once it is saved.
+   */
+  function takeString(next: RedisKeyState): void {
+    if (!stringEdited || takeServer || (next.exists && next.type !== 'string')) {
+      fillString(next.value);
+      return;
+    }
+    const saved = savingValue;
+    if (saved === undefined || (next.value?.truncated !== true && !sameBytes(next.value, saved))) {
+      return;
+    }
+    if (sameBytes(stringDraft, saved)) {
+      fillString(next.value);
+    } else {
+      // The user typed on while the value was being saved.
+      readValue = next.value;
+    }
+  }
+
+  /** The server has another value than the one the user started from. */
+  const stringStale = $derived(
+    stringEdited &&
+      savingValue === undefined &&
+      keyState?.type === 'string' &&
+      !sameBytes(keyState.value, readValue),
+  );
+
+  function refresh(): void {
+    void run(async () => {
+      takeServer = true;
+      try {
+        await rpc.request('refresh', {});
+      } finally {
+        takeServer = false;
+      }
+    });
+  }
+
+  function saveString(value: RedisValue): void {
+    void run(async () => {
+      savingValue = value;
+      try {
+        await rpc.request('setString', { value });
+      } finally {
+        savingValue = undefined;
+      }
+    });
+  }
+
+  function deleteKey(): void {
+    void run(async () => {
+      const { deleted } = await rpc.request('deleteKey', {});
+      if (deleted) {
+        fillString(undefined);
+      }
+    });
+  }
 
   async function run(action: () => Promise<unknown>, after?: () => void): Promise<void> {
     if (busy) {
@@ -229,14 +311,14 @@
             icon="refresh"
             label={t('redis.refresh')}
             disabled={busy}
-            onclick={() => void run(() => rpc.request('refresh', {}))}
+            onclick={refresh}
           />
           {#if !keyState.readOnly}
             <IconButton
               icon="trash"
               label={t('redis.deleteKey')}
               disabled={busy}
-              onclick={() => void run(() => rpc.request('deleteKey', {}))}
+              onclick={deleteKey}
             />
           {/if}
         </div>
@@ -251,7 +333,7 @@
       <div class="empty">
         <span class="empty-icon"><Icon name="circle-slash" size={24} /></span>
         <p class="empty-title" data-testid="gone">{t('redis.gone')}</p>
-        <button type="button" class="button secondary" disabled={busy} onclick={() => void run(() => rpc.request('refresh', {}))}
+        <button type="button" class="button secondary" disabled={busy} onclick={refresh}
           ><Icon name="refresh" />{t('redis.refresh')}</button
         >
       </div>
@@ -319,23 +401,30 @@
         </div>
       {/if}
 
+      {#if stringStale}
+        <div class="notice warning problem" role="status" data-testid="stale">
+          <Icon name="warning" /><span class="message">{t('redis.staleDraft')}</span>
+        </div>
+      {/if}
+
       {#if keyState.type === 'string' && keyState.value !== undefined}
         <div class="string">
           {#key version}
             <ValueEditor
-              value={keyState.value}
+              value={stringDraft ?? keyState.value}
               label={t('redis.value')}
               rows={12}
               grow
               readonly={keyState.readOnly}
               {t}
               onchange={(value: RedisValue | undefined) => {
+                stringEdited = true;
                 stringDraft = value;
               }}
             />
           {/key}
         </div>
-        {#if !keyState.readOnly && keyState.value.truncated !== true}
+        {#if !keyState.readOnly && (stringEdited || keyState.value.truncated !== true)}
           <footer class="actions">
             <button
               type="button"
@@ -343,8 +432,7 @@
               disabled={busy || stringDraft === undefined}
               onclick={() => {
                 if (stringDraft !== undefined) {
-                  const value = stringDraft;
-                  void run(() => rpc.request('setString', { value }));
+                  saveString(stringDraft);
                 }
               }}><Icon name="save" />{t('redis.save')}</button
             >

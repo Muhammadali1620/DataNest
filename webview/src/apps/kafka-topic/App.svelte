@@ -42,7 +42,8 @@
   let timeTextInput = $state('');
   let seeded = false;
 
-  let selected = $state<number | undefined>(undefined);
+  /** The message whose details are open: an offset means nothing without its partition. */
+  let selected = $state<{ partition: number; offset: string } | undefined>(undefined);
 
   // The form that sends a message.
   let producing = $state(false);
@@ -50,14 +51,16 @@
   let sendKey = $state('');
   let sendHeaders = $state('');
   let sendValue = $state<RedisValue>({ text: '' });
+  /** What is typed as the value does not parse as hex: `sendValue` is older than the box. */
+  let sendBroken = $state(false);
   let tombstone = $state(false);
   /** Bumped to make the editor start again from an empty value. */
   let sendVersion = $state(0);
 
   const total = $derived(topic === undefined ? 0n : totalMessages(topic.partitions));
-  const chosen = $derived(
-    selected === undefined ? undefined : topic?.messages.find((one) => one.offset === String(selected)),
-  );
+  const isSelected = (message: KafkaMessageView): boolean =>
+    message.offset === selected?.offset && message.partition === selected.partition;
+  const chosen = $derived(topic?.messages.find(isSelected));
   const offsetBad = $derived(mode === 'offset' && !isOffset(offsetText));
   const timeBad = $derived(mode === 'time' && Number.isNaN(Date.parse(timeTextInput.trim())) && !/^\d{9,}$/u.test(timeTextInput.trim()));
 
@@ -70,7 +73,7 @@
         mode = next.mode;
         count = next.count;
       }
-      if (selected !== undefined && !next.messages.some((one) => one.offset === String(selected))) {
+      if (!next.messages.some(isSelected)) {
         selected = undefined;
       }
     });
@@ -117,6 +120,9 @@
   }
 
   function send(): void {
+    if (sendBroken) {
+      return;
+    }
     void run(
       () =>
         rpc.request('produce', {
@@ -140,7 +146,7 @@
   }
 
   function show(message: KafkaMessageView): void {
-    selected = Number(message.offset);
+    selected = { partition: message.partition, offset: message.offset };
   }
 </script>
 
@@ -179,6 +185,8 @@
             disabled={busy}
             onclick={() => {
               producing = !producing;
+              // The box starts again from the last value that parsed.
+              sendBroken = false;
             }}><Icon name="send" />{t('kafka.send')}</button
           >
         {/if}
@@ -266,7 +274,14 @@
               <input class="control mono" bind:value={sendKey} aria-label={t('kafka.key')} autocomplete="off" spellcheck="false" />
             </label>
             <label class="check">
-              <input type="checkbox" bind:checked={tombstone} />
+              <input
+                type="checkbox"
+                bind:checked={tombstone}
+                onchange={() => {
+                  // The box goes with the value, and comes back with the last one that parsed.
+                  sendBroken = false;
+                }}
+              />
               {t('kafka.tombstone')}
             </label>
           </div>
@@ -278,6 +293,7 @@
                 {t}
                 rows={6}
                 onchange={(next: RedisValue | undefined) => {
+                  sendBroken = next === undefined;
                   if (next !== undefined) {
                     sendValue = next;
                   }
@@ -290,7 +306,7 @@
             <textarea class="control mono" rows="2" bind:value={sendHeaders} placeholder="trace-id: 42" aria-label={t('kafka.headers')} spellcheck="false"></textarea>
           </label>
           <div class="actions">
-            <button type="button" class="button" disabled={busy} onclick={send}
+            <button type="button" class="button" disabled={busy || sendBroken} onclick={send}
               ><Icon name="send" />{t('kafka.sendNow')}</button
             >
           </div>
@@ -377,7 +393,7 @@
               <tbody>
                 {#each topic.messages as message (message.offset)}
                   <tr
-                    class:current={String(selected) === message.offset}
+                    class:current={isSelected(message)}
                     onclick={() => {
                       show(message);
                     }}
@@ -397,7 +413,7 @@
           </section>
         {/if}
         {#if chosen !== undefined}
-          {#key chosen.offset}
+          {#key `${chosen.partition}:${chosen.offset}`}
             <section class="block detail" data-testid="detail">
               <h2 class="section"><Icon name="eye" tone="blue" />{t('kafka.messageTitle', chosen.partition, chosen.offset)}</h2>
               {#if chosen.schema !== undefined}
@@ -453,7 +469,8 @@
 
 
   .top-text {
-    flex: 1;
+    /* Room for a topic's name: with less, the buttons go to a row of their own. */
+    flex: 1 1 200px;
     min-width: 0;
   }
 

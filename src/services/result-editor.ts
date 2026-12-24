@@ -2,6 +2,7 @@
 // the user typed by the column's type, and queues the change in the ResultStore.
 // Nothing reaches the database here; saving is a separate step (V2.4).
 
+import { type CellBlock, pickedCells, rowsCovered } from '../shared/cell-block';
 import { cellText } from '../shared/cell-text';
 import { type FillProblem, type FillSpec, MAX_FILL_CELLS, seriesTexts } from '../shared/cell-fill';
 import type { RowAction } from '../shared/row-action';
@@ -32,13 +33,6 @@ export type EditError =
 export type RowActionOutcome =
   /** `row` is where the grid shows the first new row, when the action made any. */
   { readonly ok: true; readonly row?: number } | { readonly ok: false; readonly error: EditError };
-
-/** The block of cells a fill covers: rows `top`…`bottom` of the given result columns. */
-export interface FillBox {
-  readonly top: number;
-  readonly bottom: number;
-  readonly columns: readonly number[];
-}
 
 export type FillOutcome =
   /**
@@ -121,11 +115,11 @@ export class ResultEditor {
   }
 
   /**
-   * Fills a block of cells (V12.6): one input in all of them, the top cell copied down, or a
-   * series. Each cell is an ordinary edit, so every column keeps its own type rules; cells
+   * Fills the picked cells (V12.6): one input in all of them, the top cell of each column
+   * copied down, or a series that goes on from row to row across the blocks. Each cell is an ordinary edit, so every column keeps its own type rules; cells
    * that refuse are skipped and counted, and the fill fails only when none took the input.
    */
-  fillCells(resultId: string, box: FillBox, fill: FillSpec): FillOutcome {
+  fillCells(resultId: string, blocks: readonly CellBlock[], fill: FillSpec): FillOutcome {
     const edit = this.results.get(resultId)?.edit;
     if (edit?.editable !== true) {
       return { ok: false, error: 'not-editable' };
@@ -133,44 +127,52 @@ export class ResultEditor {
     if (this.results.areEditsHeld(resultId)) {
       return { ok: false, error: 'saving' };
     }
-    const rows = box.bottom - box.top + 1;
-    if (rows < 1 || box.columns.length === 0) {
+    const valid = blocks.filter((block) => block.bottom >= block.top && block.columns.length > 0);
+    if (valid.length === 0) {
       return { ok: false, error: 'no-such-row' };
     }
-    if (rows * box.columns.length > MAX_FILL_CELLS) {
+    // Counted before anything is listed, so a nonsense range costs nothing.
+    const covered = valid.reduce(
+      (sum, block) => sum + (block.bottom - block.top + 1) * block.columns.length,
+      0,
+    );
+    if (covered > MAX_FILL_CELLS) {
       return { ok: false, error: 'too-many-cells' };
     }
     let series: string[] | undefined;
     if (fill.kind === 'series' || fill.kind === 'dates') {
-      const made = seriesTexts(fill, rows);
+      const made = seriesTexts(fill, rowsCovered(valid));
       if (!made.ok) {
         return { ok: false, error: made.problem };
       }
       series = made.texts;
     }
-    const top =
-      fill.kind === 'down' ? this.results.window(resultId, box.top, 1)?.rows[0] : undefined;
-    if (fill.kind === 'down' && top === undefined) {
-      return { ok: false, error: 'no-such-row' };
-    }
+    const picked = pickedCells(valid);
+    /** The value each column copies down: that of its topmost picked cell. */
+    const tops = new Map<number, CellValue>();
     let changed = 0;
     let skipped = 0;
     let first: EditError | undefined;
-    for (const column of box.columns) {
-      for (let offset = 0; offset < rows; offset += 1) {
+    for (const [at, row] of picked.rows.entries()) {
+      for (const column of picked.cells[at] ?? []) {
         let input: EditInput;
         if (series !== undefined) {
-          input = { kind: 'text', text: series[offset] ?? '' };
+          input = { kind: 'text', text: series[at] ?? '' };
         } else if (fill.kind === 'value') {
           input = fill.input;
         } else {
-          if (offset === 0) {
+          const top = tops.get(column);
+          if (top === undefined) {
+            const cells = this.results.window(resultId, row, 1)?.rows[0];
+            if (cells === undefined) {
+              return { ok: false, error: 'no-such-row' };
+            }
+            tops.set(column, cells[column] ?? null);
             continue;
           }
-          const value = top?.[column] ?? null;
-          input = value === null ? { kind: 'null' } : { kind: 'text', text: cellText(value) };
+          input = top === null ? { kind: 'null' } : { kind: 'text', text: cellText(top) };
         }
-        const done = this.editCell(resultId, box.top + offset, column, input);
+        const done = this.editCell(resultId, row, column, input);
         if (done.ok) {
           changed += 1;
         } else {

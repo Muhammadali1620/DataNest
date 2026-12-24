@@ -156,6 +156,18 @@ export function variableNames(variables: readonly SqlVariable[]): string[] {
   return [...new Set(variables.map((variable) => variable.name))];
 }
 
+/** Characters that, with the minus of a negative value after them, read as something else. */
+const JOINS_MINUS = /[-~!@#%^&|`?]$/u;
+
+/**
+ * A value as it goes after `before`. `10-:x` with -5 would read `10--5`, where `--` starts a
+ * comment that hides the rest of the line, conditions included; `a %:x` would read as the
+ * operator `%-` in PostgreSQL. A space keeps the two apart.
+ */
+function apart(before: string, value: string): string {
+  return value.startsWith('-') && JOINS_MINUS.test(before) ? ` ${value}` : value;
+}
+
 /**
  * Replaces each variable with its value's text. A position in the result maps back to
  * the original: inside a value it is the variable's start, after it shifted back.
@@ -176,7 +188,7 @@ export function substituteVariables(
       continue;
     }
     const before = sql.slice(cursor, variable.start);
-    const value = valueOf(variable.name);
+    const value = apart(before, valueOf(variable.name));
     parts.push(before, value);
     length += before.length;
     placed.push({ from: length, to: length + value.length, source: variable });

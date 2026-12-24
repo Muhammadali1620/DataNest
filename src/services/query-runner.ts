@@ -15,7 +15,14 @@ import { ConnectionManager, type SessionTarget } from './connection-manager';
 import type { MetadataCache } from './metadata-cache';
 import type { HistoryRecorder } from './history';
 import { needsBegin } from './manual-commit';
-import type { Placement, ResultStore, ResultSummary, ResultRow } from './result-store';
+import type {
+  Placement,
+  ResultOrigin,
+  ResultRow,
+  ResultStore,
+  ResultSummary,
+} from './result-store';
+import { SessionPlaces } from './session-places';
 import { msg } from '../core/user-message';
 
 /** Limits the user controls through settings (V1.25). */
@@ -63,6 +70,8 @@ export interface RunOutcome {
 }
 
 interface ActiveRun {
+  /** Lets the connection move to new settings again once the run is over. */
+  unpin?: () => void;
   cancelled: boolean;
   /** Set when the cancel came from the timeout rather than from the user. */
   timedOut: boolean;
@@ -90,6 +99,7 @@ export class QueryRunner {
   private readonly deps: QueryRunnerDeps;
   private readonly logger: Logger;
   private readonly active = new Map<string, ActiveRun>();
+  private readonly places = new SessionPlaces();
   private readonly listeners = new Set<(documentUri: string) => void>();
 
   constructor(deps: QueryRunnerDeps) {
@@ -154,6 +164,7 @@ export class QueryRunner {
         skipped: request.statements.length - index,
       };
     } finally {
+      run.unpin?.();
       this.active.delete(request.documentUri);
       this.notify(request.documentUri);
     }
@@ -177,10 +188,65 @@ export class QueryRunner {
     this.active.set(documentUri, run);
     this.notify(documentUri);
     try {
-      return await work(await this.deps.manager.acquire(owner, target));
+      const session = await this.sessionFor(run, target);
+      return await work(session);
     } finally {
+      run.unpin?.();
       this.active.delete(documentUri);
       this.notify(documentUri);
+    }
+  }
+
+  /**
+   * `exclusive`, for reading again what a result was read from: refused when the session has
+   * gone elsewhere since, because the same statement would then read other tables.
+   */
+  async onSameSession<T>(
+    documentUri: string,
+    origin: ResultOrigin,
+    work: (session: Session) => Promise<T>,
+  ): Promise<T> {
+    return await this.exclusive(documentUri, origin.target, async (session) => {
+      if (!this.standsWhere(session, documentUri, origin)) {
+        throw new DbError(
+          'unsupported',
+          msg(
+            'The session of this editor has changed since the result was read (USE, SET, temporary tables, the end of a transaction, or another server), and the statement could read other tables now. Run the query again, then repeat this.',
+          ),
+        );
+      }
+      return await work(session);
+    });
+  }
+
+  private standsWhere(session: Session, documentUri: string, origin: ResultOrigin): boolean {
+    const place = origin.place ?? 0;
+    const server = this.deps.manager.serverOf(ConnectionManager.editorOwner(documentUri));
+    if (this.places.of(session) !== place) {
+      return false;
+    }
+    if (origin.server !== undefined && origin.server !== server) {
+      return false;
+    }
+    // What SET did inside a transaction ends with it.
+    return place === 0 || origin.inTransaction !== true || session.transactionState?.() === 'open';
+  }
+
+  /**
+   * The session of a run: the one it began on while that lives, so an edit of the connection
+   * in the middle does not send the rest of the statements to another server.
+   */
+  private async sessionFor(run: ActiveRun, target: SessionTarget): Promise<Session> {
+    const session = await this.deps.manager.acquire(run.owner, target);
+    run.unpin ??= this.deps.manager.pin(run.owner);
+    this.stopIfCancelled(run);
+    return session;
+  }
+
+  /** Cancel was chosen while there was no statement to stop yet: connecting, or in BEGIN. */
+  private stopIfCancelled(run: ActiveRun): void {
+    if (run.cancelled) {
+      throw new DbError('cancelled', msg('The query was cancelled before it started'));
     }
   }
 
@@ -284,10 +350,13 @@ export class QueryRunner {
     );
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
-      const session = await this.deps.manager.acquire(run.owner, request.target);
+      const session = await this.sessionFor(run, request.target);
       if (request.manualCommit === true) {
         await this.beginIfNeeded(request, session, statement.text);
       }
+      const driver = await this.deps.manager.driverOf(request.target.connectionId);
+      this.stopIfCancelled(run);
+      this.places.note(session, statement.text, driver.id);
       if (timeoutMs > 0) {
         // The server is asked to stop; what comes back is reported as a timeout.
         timer = setTimeout(() => {
@@ -330,7 +399,6 @@ export class QueryRunner {
         columns.length === 0
           ? undefined
           : await this.editabilityOf(request, session, statement.text, columns);
-      const driver = await this.deps.manager.driverOf(request.target.connectionId);
       this.remember(request, statement.text, {
         durationMs: Date.now() - started,
         ...(columns.length > 0 ? { rows: rows.length } : {}),
@@ -341,7 +409,12 @@ export class QueryRunner {
           documentUri: request.documentUri,
           statement: statement.text,
           statementStart: statement.start,
-          origin: { target: request.target, owner: run.owner },
+          origin: {
+            target: request.target,
+            owner: run.owner,
+            place: this.places.of(session),
+            ...(session.transactionState?.() === 'open' ? { inTransaction: true } : {}),
+          },
           columns,
           rows,
           truncated,

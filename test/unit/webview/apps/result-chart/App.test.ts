@@ -206,7 +206,11 @@ describe('result chart page', () => {
     const tip = await screen.findByRole('tooltip');
     expect(tip.textContent).toContain('north');
     expect(tip.textContent).toContain('total: 100');
+    expect(tip.style.left).not.toBe('');
     await fireEvent.keyDown(values, { key: 'End' });
+    // By the last bar the tooltip opens to the left, away from the edge (V18).
+    expect(screen.getByRole('tooltip').style.left).toBe('');
+    expect(screen.getByRole('tooltip').style.right).not.toBe('');
     expect(values.getAttribute('aria-valuetext')).toBe('east: orders 7, total —');
     await fireEvent.keyDown(values, { key: 'ArrowRight' });
     expect(values.getAttribute('aria-valuenow')).toBe('3');

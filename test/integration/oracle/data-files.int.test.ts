@@ -320,8 +320,8 @@ describe('dumps of identity columns and of routines that need each other (V17.4)
     await load(await dumpOf('data', false));
     await same();
     await runAll(session, `INSERT INTO ${SCRATCH}.d_always (txt) VALUES ('new')`);
-    // Oracle goes on right after the highest number, whatever the step.
-    expect(await rowsOf(`SELECT id FROM ${SCRATCH}.d_always WHERE txt = 'new'`)).toEqual(['[12]']);
+    // It goes on from where the source stands (V18.5): past its cache of 5, in steps of 10.
+    expect(await rowsOf(`SELECT id FROM ${SCRATCH}.d_always WHERE txt = 'new'`)).toEqual(['[51]']);
     await runAll(session, 'COMMIT');
   }, 240_000);
 });

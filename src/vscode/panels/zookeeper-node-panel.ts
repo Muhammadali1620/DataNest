@@ -3,6 +3,7 @@
 // appears or goes.
 
 import * as vscode from 'vscode';
+import type { Disposable } from '../../core/disposable';
 import type { Logger } from '../../core/logging/logger';
 import { changeVerdict, type WritePolicy } from '../../services/write-policy';
 import {
@@ -14,6 +15,7 @@ import { RpcPeer } from '../../shared/rpc';
 import { aclLocksOut } from '../../shared/zk-acl';
 import { joinPath, nameOf } from '../../shared/zk-path';
 import type { ZookeeperNodeModel } from './zookeeper-node-model';
+import { followPolicy, type SettingsEvent } from './policy-follower';
 import { createWebviewAppPanel, webviewTransport } from './webview-panel';
 
 /** What happened to a znode, so the tree can follow. */
@@ -29,7 +31,9 @@ export interface ZookeeperNodePanelDeps {
   readonly logger: Logger;
   readonly connectionId: string;
   readonly model: ZookeeperNodeModel;
+  /** The policy of the moment (`livePolicy`): the connection may be edited while this is open. */
   readonly policy: WritePolicy;
+  readonly onSettingsChange: SettingsEvent;
   readonly onChanged: (change: ZookeeperNodeChange) => void;
   /** Opens the page of another znode of the same connection. */
   readonly openNode: (path: string) => void;
@@ -50,6 +54,7 @@ export class ZookeeperNodePanel implements vscode.Disposable {
   private readonly rpc: RpcPeer<ZookeeperNodeProtocol['host'], ZookeeperNodeProtocol['webview']>;
   private readonly log: Logger;
   private state: ZookeeperNodeState | undefined;
+  private readonly following: Disposable;
   private disposed = false;
 
   /** Opens the page of a znode, or brings its open page forward and reads it again. */
@@ -168,6 +173,11 @@ export class ZookeeperNodePanel implements vscode.Disposable {
         this.rpc.emit('state', this.state);
       }
     });
+    this.following = followPolicy(deps.policy, deps.onSettingsChange, () => {
+      if (this.state !== undefined) {
+        this.push(deps.model.state());
+      }
+    });
     this.panel.onDidDispose(() => {
       this.dispose();
     });
@@ -178,6 +188,7 @@ export class ZookeeperNodePanel implements vscode.Disposable {
       return;
     }
     this.disposed = true;
+    this.following.dispose();
     this.deps.model.stopWatch();
     for (const [id, panel] of ZookeeperNodePanel.open) {
       if (panel === this) {

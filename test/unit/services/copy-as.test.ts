@@ -268,3 +268,44 @@ describe('copyAs IN list', () => {
     });
   });
 });
+
+describe('copyAs of cells picked here and there (V18.2)', () => {
+  const cells = [new Set([0]), new Set([0, 1]), new Set([1])];
+
+  it('leaves blank what was not picked in tables', () => {
+    expect(text({ format: 'tsv', selected: [0, 1], cells })).toBe(
+      'id\tname\r\n1\t\r\n2\to\'brien\r\n\t"a|b\nc"',
+    );
+    expect(text({ format: 'csv', selected: [0, 1], cells })).toContain('1,\r\n');
+    expect(text({ format: 'markdown', selected: [0, 1], cells }).split('\n')[2]).toBe('| 1 |  |');
+  });
+
+  it('leaves it out of JSON and SQL', () => {
+    expect(JSON.parse(text({ format: 'json', selected: [0, 1], cells }))).toEqual([
+      { id: 1 },
+      { id: 2, name: "o'brien" },
+      { name: 'a|b\nc' },
+    ]);
+    const inserts = text({ format: 'insert', selected: [0, 1], cells, rows: ROWS.slice(0, 2) });
+    expect(inserts.split('\n')).toEqual([
+      'INSERT INTO "items" ("id") VALUES (1);',
+      `INSERT INTO "items" ("id", "name") VALUES (2, 'o''brien');`,
+    ]);
+    // The first row has nothing but its key, so there is nothing to set in it.
+    const updates = text({ format: 'update', selected: [0, 1], cells, rows: ROWS.slice(0, 2) });
+    expect(updates).toBe(`UPDATE "items" SET "name" = 'o''brien' WHERE "id" = 2;`);
+    expect(text({ format: 'in', selected: [0, 1], cells })).toBe('(1, 2)');
+  });
+
+  it('refuses when no picked cell can be written', () => {
+    const none = { selected: [0, 1], cells: [new Set([0])], rows: ROWS.slice(0, 1) };
+    expect(copyAs(input({ format: 'update', ...none }))).toEqual({
+      ok: false,
+      error: 'nothing-to-write',
+    });
+    expect(copyAs(input({ format: 'insert', ...none, cells: [new Set<number>()] }))).toEqual({
+      ok: false,
+      error: 'nothing-to-write',
+    });
+  });
+});

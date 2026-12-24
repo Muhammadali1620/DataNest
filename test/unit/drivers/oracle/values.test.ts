@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { OracleDateText } from '../../../../src/drivers/oracle/exact-dates';
+import { OracleJsonText } from '../../../../src/drivers/oracle/exact-json';
 import {
   intervalText,
   type OracleColumnLike,
@@ -143,6 +144,12 @@ describe('toCellValue', () => {
         col('INTERVAL DAY TO SECOND'),
       ),
     ).toBe('+03 04:05:06.789000');
+  });
+
+  it('takes JSON as the text the decoder made, scalars included', () => {
+    for (const text of ['{"id":9007199254740993}', '"text"', '5', 'null']) {
+      expect(toCellValue(new OracleJsonText(text), col('JSON'))).toEqual({ kind: 'json', text });
+    }
   });
 
   it('turns other objects and arrays into JSON text', () => {

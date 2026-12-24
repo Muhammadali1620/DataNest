@@ -9,6 +9,7 @@
   } from '../../../../src/shared/table-filter';
   import type { MessageKey } from '../../l10n/en';
   import type { Translate } from '../../lib/i18n';
+  import WhereInput from './WhereInput.svelte';
   import {
     addCondition,
     type Draft,
@@ -24,45 +25,59 @@
   interface Props {
     /** Columns of the table, for the column pickers; empty when none are known. */
     columns: readonly string[];
+    /** Their types by name, for the hints of the WHERE field. */
+    types?: ReadonlyMap<string, string> | undefined;
+    /** The values seen in a column's loaded rows, for the same hints. */
+    valuesOf?: ((column: string) => readonly string[]) | undefined;
     /** The filter the rows on screen were read with. */
     applied: TableFilter | undefined;
     /** True while a request is in flight. */
     busy: boolean;
-    /** Sends a filter, or null to remove it. */
-    onApply: (filter: TableFilter | null) => void;
+    /** Sends a filter, or null to remove it; resolves to why the server refused it. */
+    onApply: (filter: TableFilter | null) => Promise<string | undefined>;
     t: Translate;
   }
 
-  const { columns, applied, busy, onApply, t }: Props = $props();
+  const { columns, types, valuesOf, applied, busy, onApply, t }: Props = $props();
 
   // The bar is created afresh for every result, so the draft starts from what is
   // applied once and is never re-derived from it while the user types.
   let draft = $state<Draft>(untrack(() => draftOf(applied)));
+
+  /** Why the last filter was refused; the rows on screen are still those of the one before. */
+  let refusal = $state<string | undefined>(undefined);
+  const refusalId = $props.id();
+
+  const hintColumns = $derived(columns.map((name) => ({ name, dataType: types?.get(name) })));
 
   const problems = $derived(draftProblems(draft));
   const unchanged = $derived(isUnchanged(draft, applied));
   const canApply = $derived(!busy && problems.size === 0 && !unchanged);
   const hasAnything = $derived(draft.conditions.length > 0 || draft.where.trim() !== '');
 
-  function apply(): void {
+  async function apply(): Promise<void> {
     if (!canApply) {
       return;
     }
     const filter = filterOf(draft);
-    onApply(filter.conditions.length === 0 && filter.where === undefined ? null : filter);
+    refusal = undefined;
+    refusal = await onApply(
+      filter.conditions.length === 0 && filter.where === undefined ? null : filter,
+    );
   }
 
-  function clear(): void {
+  async function clear(): Promise<void> {
     draft = draftOf(undefined);
+    refusal = undefined;
     if (applied !== undefined) {
-      onApply(null);
+      refusal = await onApply(null);
     }
   }
 
   function onKey(event: KeyboardEvent): void {
     if (event.key === 'Enter' && !event.shiftKey) {
       event.preventDefault();
-      apply();
+      void apply();
     }
   }
 </script>
@@ -168,23 +183,29 @@
     >
       {t('filter.addCondition')}
     </button>
-    <input
-      class="control where"
-      data-testid="filter-where"
-      aria-label={t('filter.where')}
-      placeholder={t('filter.wherePlaceholder')}
+    <WhereInput
       value={draft.where}
-      oninput={(event) => {
-        draft = { ...draft, where: event.currentTarget.value };
+      columns={hintColumns}
+      valuesOf={valuesOf ?? (() => [])}
+      invalid={refusal !== undefined && draft.where.trim() !== ''}
+      describedBy={refusal === undefined ? undefined : refusalId}
+      onInput={(where: string) => {
+        draft = { ...draft, where };
+        refusal = undefined;
       }}
-      onkeydown={onKey}
+      onSubmit={() => {
+        void apply();
+      }}
+      {t}
     />
     <button
       type="button"
       class="button"
       data-testid="filter-apply"
       disabled={!canApply}
-      onclick={apply}
+      onclick={() => {
+        void apply();
+      }}
     >
       {t('filter.apply')}
     </button>
@@ -193,11 +214,18 @@
       class="button secondary"
       data-testid="filter-clear"
       disabled={busy || (!hasAnything && applied === undefined)}
-      onclick={clear}
+      onclick={() => {
+        void clear();
+      }}
     >
       {t('filter.clear')}
     </button>
   </div>
+  {#if refusal !== undefined}
+    <p class="refusal" id={refusalId} role="alert" data-testid="filter-error">
+      <Icon name="error" size={14} /><span>{refusal}</span>
+    </p>
+  {/if}
 </div>
 
 <style>
@@ -262,10 +290,13 @@
     border-color: color-mix(in srgb, var(--dn-warning) 60%, transparent);
   }
 
-  .where {
-    flex: 1;
-    min-width: 120px;
-    font-family: var(--vscode-editor-font-family, monospace);
+  .refusal {
+    display: flex;
+    gap: 6px;
+    align-items: flex-start;
+    margin: 0;
+    color: var(--dn-danger);
+    font-size: var(--dn-font-small);
+    overflow-wrap: anywhere;
   }
-
 </style>

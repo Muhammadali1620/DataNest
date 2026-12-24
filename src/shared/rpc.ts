@@ -20,8 +20,12 @@ export interface ProtocolSpec {
   readonly webview: SideSpec;
 }
 
+/** The page's side of every protocol: what a peer on the host may ask of a page. */
+const pageSides = new WeakSet<SideSpec>();
+
 /** Keeps literal keys of a protocol while checking its shape. */
 export function defineProtocol<const P extends ProtocolSpec>(protocol: P): P {
+  pageSides.add(protocol.webview);
   return protocol;
 }
 
@@ -77,6 +81,8 @@ export type RpcMessage =
   | { readonly kind: 'event'; readonly name: string; readonly payload: unknown };
 
 const MAX_NAME_LENGTH = 100;
+/** A longer error text is cut when it is sent: the other side would drop the whole answer. */
+const MAX_ERROR_LENGTH = 10_000;
 const id = number({ integer: true, min: 1, max: Number.MAX_SAFE_INTEGER });
 const name = string({ minLength: 1, maxLength: MAX_NAME_LENGTH });
 const ENVELOPES = {
@@ -86,7 +92,7 @@ const ENVELOPES = {
     kind: string(),
     id,
     ok: unknown(),
-    error: object({ code: name, message: string({ maxLength: 10_000 }) }),
+    error: object({ code: name, message: string({ maxLength: MAX_ERROR_LENGTH }) }),
   }),
   event: object({ kind: string(), name, payload: unknown() }),
 };
@@ -126,7 +132,12 @@ export interface RpcPeerOptions<Local extends SideSpec, Remote extends SideSpec>
   /** What the other side handles. */
   readonly remote: Remote;
   readonly transport: RpcTransport;
-  /** How long `request` waits for an answer. */
+  /**
+   * How long `request` waits for an answer. Without it a request to the host waits until it
+   * is answered: the host may be asking the user, or running something long, and it lives as
+   * long as the page. A request to a page waits `DEFAULT_RPC_TIMEOUT_MS`, because the editor
+   * unloads hidden pages.
+   */
   readonly timeoutMs?: number;
   /** Malformed or unexpected input from the other side; it is dropped after reporting. */
   readonly onProtocolError?: (problem: string) => void;
@@ -137,19 +148,44 @@ interface Pending {
   readonly result: Schema<unknown>;
   readonly resolve: (value: unknown) => void;
   readonly reject: (error: RpcError) => void;
-  readonly timer: ReturnType<typeof setTimeout>;
+  /** Absent when the request waits as long as it takes. */
+  readonly timer: ReturnType<typeof setTimeout> | undefined;
 }
 
 type Handler = (params: unknown) => unknown;
 type Listener = (payload: unknown) => void;
 
+/** How long a request to a page waits, and the automatic reads of a page (`answerWithin`). */
 export const DEFAULT_RPC_TIMEOUT_MS = 30_000;
+
+/**
+ * An answer that is no longer waited for after `timeoutMs`: for reads a page repeats by
+ * itself, which must say that nothing comes rather than wait in silence.
+ */
+export async function answerWithin<T>(
+  answer: Promise<T>,
+  /** What the user reads when nothing came. */
+  message: string,
+  timeoutMs: number = DEFAULT_RPC_TIMEOUT_MS,
+): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(() => {
+      reject(new RpcError('timeout', message));
+    }, timeoutMs);
+  });
+  try {
+    return await Promise.race([answer, late]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 export class RpcPeer<Local extends SideSpec, Remote extends SideSpec> {
   private readonly local: Local;
   private readonly remote: Remote;
   private readonly transport: RpcTransport;
-  private readonly timeoutMs: number;
+  private readonly timeoutMs: number | undefined;
   private readonly onProtocolError: (problem: string) => void;
   private readonly subscription: RpcSubscription;
   private readonly handlers = new Map<string, Handler>();
@@ -162,7 +198,8 @@ export class RpcPeer<Local extends SideSpec, Remote extends SideSpec> {
     this.local = options.local;
     this.remote = options.remote;
     this.transport = options.transport;
-    this.timeoutMs = options.timeoutMs ?? DEFAULT_RPC_TIMEOUT_MS;
+    this.timeoutMs =
+      options.timeoutMs ?? (pageSides.has(options.remote) ? DEFAULT_RPC_TIMEOUT_MS : undefined);
     this.onProtocolError = options.onProtocolError ?? (() => undefined);
     this.subscription = this.transport.subscribe((message) => {
       this.receive(message);
@@ -231,10 +268,16 @@ export class RpcPeer<Local extends SideSpec, Remote extends SideSpec> {
     const cleanParams = this.validate(spec.params, params, 'invalid-params');
     const id = this.nextId++;
     const result = new Promise<unknown>((resolve, reject) => {
-      const timer = setTimeout(() => {
-        this.pending.delete(id);
-        reject(new RpcError('timeout', `Request "${method}" timed out after ${this.timeoutMs} ms`));
-      }, this.timeoutMs);
+      const { timeoutMs } = this;
+      const timer =
+        timeoutMs === undefined
+          ? undefined
+          : setTimeout(() => {
+              this.pending.delete(id);
+              reject(
+                new RpcError('timeout', `Request "${method}" timed out after ${timeoutMs} ms`),
+              );
+            }, timeoutMs);
       this.pending.set(id, { method, result: spec.result, resolve, reject, timer });
     });
     this.send({ kind: 'request', id, method, params: cleanParams });
@@ -336,7 +379,12 @@ export class RpcPeer<Local extends SideSpec, Remote extends SideSpec> {
     }
     this.send(
       error
-        ? { kind: 'response', id, ok: false, error: { code: error.code, message: error.message } }
+        ? {
+            kind: 'response',
+            id,
+            ok: false,
+            error: { code: error.code, message: error.message.slice(0, MAX_ERROR_LENGTH) },
+          }
         : { kind: 'response', id, ok: true, result },
     );
   }

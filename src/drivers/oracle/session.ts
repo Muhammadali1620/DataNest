@@ -17,6 +17,7 @@ import type {
 } from '../driver';
 import { toOracleDbError } from './errors';
 import { installExactDates } from './exact-dates';
+import { installExactJson } from './exact-json';
 import { OracleMetadata } from './metadata';
 import { type OracleColumnLike, oracleTypeName, toCellValue } from './values';
 import { msg } from '../../core/user-message';
@@ -93,6 +94,7 @@ export async function openOracleSession(config: ResolvedConnectionConfig): Promi
     );
   }
   installExactDates();
+  installExactJson();
   let connection: oracledb.Connection;
   try {
     connection = await oracledb.getConnection({

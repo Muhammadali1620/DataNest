@@ -11,6 +11,7 @@ import type { Logger } from '../core/logging/logger';
 import type { TableRef } from '../core/model/objects';
 import { changingStatements } from '../core/sql/read-only';
 import { splitStatements } from '../core/sql/split';
+import type { Session } from '../drivers/driver';
 import { syntaxOf } from '../core/sql/tokenizer';
 import { browseSession } from '../services/browse-session';
 import type { ConnectionManager, SessionTarget } from '../services/connection-manager';
@@ -25,7 +26,8 @@ import {
   isExportFormat,
   suggestedFileName,
 } from '../services/result-export';
-import type { ResultStore } from '../services/result-store';
+import type { QueryRunner } from '../services/query-runner';
+import type { ResultOrigin, ResultStore } from '../services/result-store';
 import type { StreamExporter } from '../services/stream-export';
 import type { TableViewer } from '../services/table-view';
 import { XlsxLimitError } from '../services/xlsx';
@@ -38,6 +40,8 @@ export interface ExportCommandDeps {
   readonly manager: Pick<ConnectionManager, 'acquire' | 'driverOf'>;
   readonly tables: Pick<TableViewer, 'fullQuery' | 'viewOf'>;
   readonly exporter: StreamExporter;
+  /** Reads a query again on the session of its editor. */
+  readonly runner: Pick<QueryRunner, 'onSameSession'>;
   readonly logger: Logger;
 }
 
@@ -57,6 +61,10 @@ interface StreamSource {
   /** The table, for INSERT statements and the sheet name. */
   readonly table?: TableRef;
   readonly identity?: boolean;
+  /** The table's column behind each column of the rows; null for a computed one. */
+  readonly tableColumns?: readonly (string | null)[];
+  /** The result being read again: its editor's session stands where the query needs it. */
+  readonly result?: { readonly documentUri: string; readonly origin: ResultOrigin };
   /** What the progress says it is exporting. */
   readonly label: string;
 }
@@ -122,23 +130,33 @@ export function exportCommandHandlers(deps: ExportCommandDeps): {
           });
           let shownAt = 0;
           try {
-            return await deps.exporter.export({
-              target: source.target,
-              sql: source.sql,
-              format,
-              sink,
-              ...(source.table === undefined ? {} : { table: source.table }),
-              ...(source.identity === true ? { identity: true } : {}),
-              sheetName: source.label,
-              signal: abort.signal,
-              onProgress: (rows) => {
-                const now = Date.now();
-                if (now - shownAt >= PROGRESS_INTERVAL_MS) {
-                  shownAt = now;
-                  progress.report({ message: vscode.l10n.t('{0} rows', rows) });
-                }
-              },
-            });
+            const read = async (session?: Session) =>
+              await deps.exporter.export({
+                ...(session === undefined ? {} : { session }),
+                ...(source.tableColumns === undefined ? {} : { tableColumns: source.tableColumns }),
+                target: source.target,
+                sql: source.sql,
+                format,
+                sink,
+                ...(source.table === undefined ? {} : { table: source.table }),
+                ...(source.identity === true ? { identity: true } : {}),
+                sheetName: source.label,
+                signal: abort.signal,
+                onProgress: (rows) => {
+                  const now = Date.now();
+                  if (now - shownAt >= PROGRESS_INTERVAL_MS) {
+                    shownAt = now;
+                    progress.report({ message: vscode.l10n.t('{0} rows', rows) });
+                  }
+                },
+              });
+            return source.result === undefined
+              ? await read()
+              : await deps.runner.onSameSession(
+                  source.result.documentUri,
+                  source.result.origin,
+                  read,
+                );
           } finally {
             subscription.dispose();
           }
@@ -325,9 +343,20 @@ export function exportCommandHandlers(deps: ExportCommandDeps): {
         if (file === undefined) {
           return;
         }
-        const table = summary.edit?.editable === true ? { table: summary.edit.table } : {};
+        const table =
+          summary.edit?.editable === true
+            ? { table: summary.edit.table, tableColumns: summary.edit.columnMap }
+            : {};
         await stream(
-          { target: origin, sql: summary.statement, ...table, label: vscode.l10n.t('the result') },
+          {
+            target: origin,
+            sql: summary.statement,
+            ...table,
+            ...(summary.origin === undefined
+              ? {}
+              : { result: { documentUri: summary.documentUri, origin: summary.origin } }),
+            label: vscode.l10n.t('the result'),
+          },
           format,
           file,
         );

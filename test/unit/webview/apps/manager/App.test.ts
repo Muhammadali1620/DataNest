@@ -534,6 +534,23 @@ describe('Dump section', () => {
     expect(calls.cancels).toBe(1);
   });
 
+  it('waits for a long dump, with the way to stop it, as long as it takes (V18)', async () => {
+    const { calls } = await openDump({ hold: true });
+    vi.useFakeTimers();
+    try {
+      await fireEvent.click(screen.getByRole('button', { name: 'Run' }));
+      await vi.advanceTimersByTimeAsync(3_600_000);
+      expect(screen.queryByRole('alert')).toBeNull();
+      expect(button('Run').disabled).toBe(true);
+      await fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+      await flush();
+      expect(calls.cancels).toBe(1);
+      expect(calls.runs).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('shows the error of a failed dump', async () => {
     await openDump({ runFails: 'disk full' });
     await fireEvent.click(screen.getByRole('button', { name: 'Run' }));

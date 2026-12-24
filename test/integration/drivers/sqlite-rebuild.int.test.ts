@@ -108,6 +108,31 @@ describe('sqlite designer rebuild', () => {
     ).toEqual(['ix_price']);
   });
 
+  it('keeps a partial index partial, and a trigger right after a rename', async () => {
+    for (const sql of [
+      'CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT, age INTEGER, gone INTEGER DEFAULT 0)',
+      'CREATE TABLE audit (id INTEGER PRIMARY KEY, name TEXT)',
+      'CREATE UNIQUE INDEX ux_users ON users (name) WHERE gone = 0',
+      'CREATE TRIGGER tr_users AFTER INSERT ON users BEGIN INSERT INTO audit (name) VALUES (NEW.name); END',
+      "INSERT INTO users (name, gone) VALUES ('Ann', 1)",
+    ]) {
+      await runAll(session, sql);
+    }
+    await alter('users', (design) => ({
+      ...design,
+      columns: design.columns.map((c) =>
+        c.name === 'name' ? { ...c, name: 'title' } : c.name === 'age' ? { ...c, type: 'text' } : c,
+      ),
+    }));
+    // The same name again: one of the two is gone, so the index lets it in.
+    await runAll(session, "INSERT INTO users (title) VALUES ('Ann')");
+    await expect(runAll(session, "INSERT INTO users (title) VALUES ('Ann')")).rejects.toMatchObject(
+      { code: 'constraint' },
+    );
+    expect(firstColumn(await runAll(session, 'SELECT name FROM audit'))).toEqual(['Ann', 'Ann']);
+    expect(await createText('ux_users')).toMatch(/WHERE gone = 0$/u);
+  });
+
   describe('keeps what only the CREATE text says (V17.4)', () => {
     beforeAll(async () => {
       for (const sql of [

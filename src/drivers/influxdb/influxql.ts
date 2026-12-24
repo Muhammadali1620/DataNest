@@ -4,6 +4,7 @@
 
 import { StringDecoder } from 'node:string_decoder';
 import { DbError } from '../../core/errors';
+import { type JsonValue, parseJson } from '../../core/json/json-tree';
 import { msg } from '../../core/user-message';
 import type { CellValue } from '../../shared/cell-value';
 import type { ResultColumn } from '../driver';
@@ -41,6 +42,37 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
+/**
+ * JSON as plain values, with whole numbers past 2^53 as `bigint`: `JSON.parse` would round
+ * a counter or a stamp in nanoseconds.
+ */
+function exact(value: JsonValue): unknown {
+  switch (value.type) {
+    case 'number': {
+      const number = Number(value.text);
+      return Number.isSafeInteger(number) || !/^-?\d+$/u.test(value.text)
+        ? number
+        : BigInt(value.text);
+    }
+    case 'array':
+      return value.items.map(exact);
+    case 'object':
+      return Object.fromEntries(value.members.map(([name, item]) => [name, exact(item)]));
+    case 'string':
+    case 'bool':
+      return value.value;
+    case 'null':
+      return null;
+  }
+}
+
+/** Digits enough for a whole number a double may not hold; most lines have none. */
+const LONG_NUMBER = /\d{16}/u;
+
+function parseLine(line: string): unknown {
+  return LONG_NUMBER.test(line) ? exact(parseJson(line)) : (JSON.parse(line) as unknown);
+}
+
 /** Reads the series of an InfluxQL answer as they arrive. */
 export async function* readInfluxql(chunks: AsyncIterable<Buffer>): AsyncGenerator<FluxEvent> {
   for await (const line of readLines(chunks)) {
@@ -49,7 +81,7 @@ export async function* readInfluxql(chunks: AsyncIterable<Buffer>): AsyncGenerat
     }
     let document: unknown;
     try {
-      document = JSON.parse(line);
+      document = parseLine(line);
     } catch {
       throw new DbError('internal', msg('The server sent an answer that is not JSON'));
     }

@@ -3,12 +3,13 @@
 // the target — each part only when asked for. Values are literals of the target's
 // dialect; computed columns are never written. DataNest only writes the script.
 
+import { errorMessage, isDbError } from '../../core/errors';
 import type { TableRef } from '../../core/model/objects';
 import type { Dialect } from '../../drivers/driver';
 import type { CellValue } from '../../shared/cell-value';
 import type { DriverId } from '../../shared/connection';
 import { commentLine, INSERT_ROWS, insertStatement, scriptStatement } from '../dump-script';
-import { literalOf } from '../sql-literal';
+import { exactLiteralOf } from '../sql-literal';
 import { transferValue } from '../transfer/transfer-values';
 import type { NeutralType } from '../transfer/type-map';
 import { type ColumnMode, sameValue } from './comparable';
@@ -46,7 +47,8 @@ export interface SyncScriptInput {
 export function syncScript(input: SyncScriptInput): string {
   const { dialect, result } = input;
   const quotedTable = dialect.quoteTable(input.table);
-  const literal = (cell: CellValue): string => literalOf(dialect, cell);
+  // A cut value must never be written as if it were the whole one: this throws instead.
+  const literal = (cell: CellValue): string => exactLiteralOf(dialect, cell);
   /** A source value as the target column takes it. */
   const fitted = (cell: CellValue, index: number): string => {
     const type = input.types[index];
@@ -78,12 +80,15 @@ export function syncScript(input: SyncScriptInput): string {
     const quotedColumns = positions.map((index) => dialect.quoteIdentifier(all[index] ?? ''));
     body.push('\n', commentLine(`Rows only in the source: ${result.onlySource}`));
     note(body, result.onlySource, result.onlySourceRows.length);
-    for (let start = 0; start < result.onlySourceRows.length; start += INSERT_ROWS) {
-      const tuples = result.onlySourceRows
-        .slice(start, start + INSERT_ROWS)
-        .map(
-          (row) => `(${positions.map((index) => fitted(row[index] ?? null, index)).join(', ')})`,
-        );
+    const written = result.onlySourceRows.flatMap((row) =>
+      possible(
+        body,
+        () => [`(${positions.map((index) => fitted(row[index] ?? null, index)).join(', ')})`],
+        (reason) => `Row left out, ${where(row)}: ${reason}`,
+      ),
+    );
+    for (let start = 0; start < written.length; start += INSERT_ROWS) {
+      const tuples = written.slice(start, start + INSERT_ROWS);
       body.push(
         insertStatement(
           dialect.dump.insert(quotedTable, quotedColumns, tuples, input.identity),
@@ -102,7 +107,11 @@ export function syncScript(input: SyncScriptInput): string {
         const value = source[index] ?? null;
         return input.writable.has(column) &&
           !sameValue(value, target[index] ?? null, input.modes[index])
-          ? [`${dialect.quoteIdentifier(column)} = ${fitted(value, index)}`]
+          ? possible(
+              body,
+              () => [`${dialect.quoteIdentifier(column)} = ${fitted(value, index)}`],
+              (reason) => `Column ${column} left as it is, ${where(target)}: ${reason}`,
+            )
           : [];
       });
       if (sets.length > 0) {
@@ -136,6 +145,23 @@ export function syncScript(input: SyncScriptInput): string {
     out.push('\n', scriptStatement(dialect.transaction.commit, input.driver));
   }
   return out.join('');
+}
+
+/** What `make` writes, or a comment in the script about a value that cannot be written whole. */
+function possible(
+  out: string[],
+  make: () => string[],
+  comment: (reason: string) => string,
+): string[] {
+  try {
+    return make();
+  } catch (error) {
+    if (!isDbError(error) || error.code !== 'unsupported') {
+      throw error;
+    }
+    out.push(commentLine(comment(errorMessage(error))));
+    return [];
+  }
 }
 
 function note(out: string[], total: number, kept: number): void {

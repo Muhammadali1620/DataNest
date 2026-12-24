@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import type { RedisInfoProtocol, RedisInfoState } from '../../../../src/shared/protocols/redis-info';
-  import type { RpcPeer } from '../../../../src/shared/rpc';
+  import { answerWithin, DEFAULT_RPC_TIMEOUT_MS, type RpcPeer } from '../../../../src/shared/rpc';
   import Icon from '../../components/Icon.svelte';
   import IconButton from '../../components/IconButton.svelte';
   import type { Translate } from '../../lib/i18n';
@@ -37,7 +37,11 @@
     }
     busy = true;
     try {
-      await rpc.request('refresh', {});
+      // Repeated by the timer: silence from the server is said, not waited out.
+      await answerWithin(
+        rpc.request('refresh', {}),
+        t('monitor.noAnswer', DEFAULT_RPC_TIMEOUT_MS / 1000),
+      );
       error = undefined;
     } catch (failure) {
       error = failure instanceof Error ? failure.message : String(failure);

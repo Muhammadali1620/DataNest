@@ -4,6 +4,7 @@
 // clipboard as text.
 
 import * as vscode from 'vscode';
+import type { Disposable } from '../../core/disposable';
 import type { Logger } from '../../core/logging/logger';
 import { changeVerdict, type WritePolicy } from '../../services/write-policy';
 import { RpcPeer } from '../../shared/rpc';
@@ -13,6 +14,7 @@ import {
   type MongoDocumentsState,
 } from '../../shared/protocols/mongo-documents';
 import type { DocumentsPage } from './mongo-documents-model';
+import { followPolicy, type SettingsEvent } from './policy-follower';
 import { createWebviewAppPanel, webviewTransport } from './webview-panel';
 
 export interface MongoDocumentsPanelDeps {
@@ -22,7 +24,9 @@ export interface MongoDocumentsPanelDeps {
   readonly database: string;
   readonly collection: string;
   readonly model: DocumentsPage;
+  /** The policy of the moment (`livePolicy`): the connection may be edited while this is open. */
   readonly policy: WritePolicy;
+  readonly onSettingsChange: SettingsEvent;
   /**
    * Names the panel when it is not a collection's own page: the results of an editor are
    * shown in one panel beside it, each run replacing the last.
@@ -40,6 +44,7 @@ export class MongoDocumentsPanel implements vscode.Disposable {
   private readonly log: Logger;
   private state: MongoDocumentsState | undefined;
   private model: DocumentsPage;
+  private readonly following: Disposable;
   private disposed = false;
 
   /**
@@ -166,6 +171,11 @@ export class MongoDocumentsPanel implements vscode.Disposable {
         this.rpc.emit('state', this.state);
       }
     });
+    this.following = followPolicy(deps.policy, deps.onSettingsChange, () => {
+      if (this.state !== undefined) {
+        this.push(this.model.state());
+      }
+    });
     this.panel.onDidDispose(() => {
       this.dispose();
     });
@@ -176,6 +186,7 @@ export class MongoDocumentsPanel implements vscode.Disposable {
       return;
     }
     this.disposed = true;
+    this.following.dispose();
     void this.model.close?.();
     for (const [id, panel] of MongoDocumentsPanel.open) {
       if (panel === this) {
@@ -247,7 +258,7 @@ export class MongoDocumentsPanel implements vscode.Disposable {
     }
     // A read-only connection is refused by the model, with the reason.
     const deleted = await this.model.delete(rows);
-    this.push(this.deps.model.state());
+    this.push(this.model.state());
     return deleted;
   }
 }

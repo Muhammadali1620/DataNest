@@ -333,6 +333,70 @@ describe('structure changes on SQL Server', () => {
     expect(await session.metadata.listSchemas()).not.toContain('st_schema');
   });
 
+  describe('an edited object keeps what was granted on it', () => {
+    const PERMISSIONS = `SELECT COUNT(*) FROM sys.database_permissions
+      WHERE major_id = OBJECT_ID(N'dbo.st_kept') AND permission_name = `;
+    const drop = async (): Promise<void> => {
+      for (const kind of ['VIEW', 'PROCEDURE', 'FUNCTION']) {
+        // Only the kind it has: DROP VIEW IF EXISTS fails on a procedure of the name.
+        const type = { VIEW: "'V'", PROCEDURE: "'P'", FUNCTION: "'FN', 'IF', 'TF'" }[kind] ?? '';
+        await runAll(
+          session,
+          `IF EXISTS (SELECT 1 FROM sys.objects WHERE object_id = OBJECT_ID(N'dbo.st_kept') AND type IN (${type})) DROP ${kind} dbo.st_kept`,
+        );
+      }
+    };
+
+    beforeEach(drop);
+    afterAll(drop);
+
+    it('a procedure, edited from its own definition', async () => {
+      const object = { kind: 'procedure' as const, schema: 'dbo', name: 'st_kept' };
+      await runAll(session, '-- kept note\nCREATE PROCEDURE dbo.st_kept AS SELECT 1 AS answer');
+      await runAll(session, 'GRANT EXECUTE ON dbo.st_kept TO public');
+      for (const answer of [2, 3]) {
+        const [text = ''] = await session.metadata.getDefinition(object);
+        expect(text).toContain('kept note');
+        const edited = text.replace(/SELECT \d/u, `SELECT ${answer}`);
+        await each(ddl.replaceObject(object, [edited], [text]).statements);
+        expect(firstColumn(await runAll(session, 'EXEC dbo.st_kept'))).toEqual([answer]);
+      }
+      expect(firstColumn(await runAll(session, `${PERMISSIONS} N'EXECUTE'`))).toEqual([1]);
+    });
+
+    it('a view, with its INSTEAD OF trigger', async () => {
+      const object = { kind: 'view' as const, schema: 'dbo', name: 'st_kept' };
+      await runAll(session, 'CREATE VIEW dbo.st_kept AS SELECT 1 AS answer');
+      await runAll(session, 'GRANT SELECT ON dbo.st_kept TO public');
+      await runAll(
+        session,
+        'CREATE TRIGGER dbo.st_kept_tr ON dbo.st_kept INSTEAD OF INSERT AS SELECT 1',
+      );
+      const [text = ''] = await session.metadata.getDefinition(object);
+      const plan = ddl.replaceObject(object, [text.replace('SELECT 1', 'SELECT 2')], [text]);
+      await each(plan.statements);
+      expect(firstColumn(await runAll(session, 'SELECT answer FROM dbo.st_kept'))).toEqual([2]);
+      expect(firstColumn(await runAll(session, `${PERMISSIONS} N'SELECT'`))).toEqual([1]);
+      expect(
+        firstColumn(
+          await runAll(
+            session,
+            "SELECT name FROM sys.triggers WHERE parent_id = OBJECT_ID(N'dbo.st_kept')",
+          ),
+        ),
+      ).toEqual(['st_kept_tr']);
+    });
+
+    it('a function of another kind is made anew, which altering refuses', async () => {
+      const object = { kind: 'function' as const, schema: 'dbo', name: 'st_kept' };
+      const scalar = 'CREATE FUNCTION dbo.st_kept() RETURNS int AS BEGIN RETURN 1 END';
+      const inline = 'CREATE FUNCTION dbo.st_kept() RETURNS TABLE AS RETURN (SELECT 2 AS answer)';
+      await runAll(session, scalar);
+      await each(ddl.replaceObject(object, [inline], [scalar]).statements);
+      expect(firstColumn(await runAll(session, 'SELECT answer FROM dbo.st_kept()'))).toEqual([2]);
+    });
+  });
+
   it('replaces an edited procedure in one transaction, and keeps the old one when the new fails', async () => {
     await runAll(session, 'CREATE PROCEDURE dbo.st_proc AS SELECT 1 AS answer');
     const object = { kind: 'procedure' as const, schema: 'dbo', name: 'st_proc' };

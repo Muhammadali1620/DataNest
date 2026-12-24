@@ -5,6 +5,8 @@ import { DbError } from '../../../../src/core/errors';
 import type { ExecuteEvent, Session } from '../../../../src/drivers/driver';
 import type * as ExactDates from '../../../../src/drivers/oracle/exact-dates';
 import { installExactDates } from '../../../../src/drivers/oracle/exact-dates';
+import type * as ExactJson from '../../../../src/drivers/oracle/exact-json';
+import { installExactJson } from '../../../../src/drivers/oracle/exact-json';
 import {
   connectString,
   DEFAULT_SERVICE,
@@ -55,6 +57,11 @@ vi.mock('oracledb', () => {
 vi.mock('../../../../src/drivers/oracle/exact-dates', async (original) => ({
   ...(await original<typeof ExactDates>()),
   installExactDates: vi.fn(),
+}));
+
+vi.mock('../../../../src/drivers/oracle/exact-json', async (original) => ({
+  ...(await original<typeof ExactJson>()),
+  installExactJson: vi.fn(),
 }));
 
 interface Call {
@@ -214,6 +221,7 @@ describe('openOracleSession', () => {
       connectTimeout: 10,
     });
     expect(vi.mocked(installExactDates)).toHaveBeenCalled();
+    expect(vi.mocked(installExactJson)).toHaveBeenCalled();
   });
 
   it('uses the connect timeout of the options and empty credentials when none are given', async () => {

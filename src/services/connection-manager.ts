@@ -30,6 +30,7 @@ import type { RabbitDriver, RabbitSession } from '../drivers/rabbitmq-driver';
 import type { MongoDriver, MongoSession } from '../drivers/mongo-driver';
 import type { RedisDriver, RedisSession } from '../drivers/redis-driver';
 import type { ConnectionStore } from './connection-store';
+import { linkKeyOf, serverKeyOf } from './connection-link';
 import { ManagedSession } from './managed-session';
 import { ManagedElasticSession } from './elasticsearch/managed-elastic-session';
 import { ManagedEtcdSession } from './etcd/managed-etcd-session';
@@ -123,7 +124,7 @@ interface Endpoint {
 
 /** A live session of an owner: SQL, Redis (D81) or MongoDB (D88). */
 type Holder =
-  | { readonly family: 'sql'; readonly target: SessionTarget; readonly session: Session }
+  | { readonly family: 'sql'; readonly target: SessionTarget; readonly session: ManagedSession }
   | { readonly family: 'redis'; readonly target: SessionTarget; readonly session: RedisSession }
   | { readonly family: 'mongodb'; readonly target: SessionTarget; readonly session: MongoSession }
   | {
@@ -158,6 +159,21 @@ export interface TransactionChange {
   readonly ended?: 'closed' | 'lost';
 }
 
+/** The settings a session was opened with, as keys to compare (see connection-link.ts). */
+interface OpenedWith {
+  readonly link: string;
+  readonly server: string;
+}
+
+/** An owner whose session was opened before the settings of its connection changed. */
+export interface StaleOwner {
+  readonly owner: string;
+  /** It has a transaction open or failed: closing the session loses its changes. */
+  readonly inTransaction: boolean;
+  /** Names the settings as they are now, to tell one change of them from the next. */
+  readonly settings: string;
+}
+
 /** A session on its way: who asked for what, and whether it is still wanted. */
 interface Opening {
   readonly target: SessionTarget;
@@ -180,6 +196,9 @@ export class ConnectionManager implements Disposable {
   private readonly execs: ExecOpener | undefined;
   private readonly holders = new Map<string, Holder>();
   private readonly opening = new Map<string, Opening>();
+  private readonly openedWith = new WeakMap<object, OpenedWith>();
+  /** Owners in the middle of something that must end on the session it began on. */
+  private readonly pins = new Map<string, number>();
   private readonly states = new Map<string, ConnectionState>();
   private readonly listeners = new Set<(connectionId: string) => void>();
   private readonly transactionListeners = new Set<(change: TransactionChange) => void>();
@@ -246,10 +265,7 @@ export class ConnectionManager implements Disposable {
   ownersInTransaction(connectionId: string): string[] {
     return [...this.holders.entries()]
       .filter(([, held]) => held.target.connectionId === connectionId)
-      .filter(([, held]) => {
-        const state = transactionOf(held);
-        return state === 'open' || state === 'failed';
-      })
+      .filter(([, held]) => hasTransaction(held))
       .map(([owner]) => owner);
   }
 
@@ -310,7 +326,8 @@ export class ConnectionManager implements Disposable {
    * The session of `owner`, opening it on first use. When the owner already holds a
    * session for a different target, that one is closed first. A session whose link
    * dropped is replaced here, before the next statement — a failed statement is
-   * never retried silently, because repeating a write is not safe.
+   * never retried silently, because repeating a write is not safe. So is a session
+   * opened before the connection was edited, unless there is work on it to lose.
    */
   async acquire(owner: string, target: SessionTarget): Promise<Session> {
     const held = await this.acquireHolder(owner, target, 'sql');
@@ -405,10 +422,12 @@ export class ConnectionManager implements Disposable {
     }
     const held = this.holders.get(owner);
     if (held) {
-      if (sameTarget(held.target, target)) {
+      if (sameTarget(held.target, target) && (!this.isStale(owner) || this.hasWork(owner, held))) {
         return held;
       }
       await this.release(owner);
+      // Another caller may have opened the owner's session while this one was closing.
+      return await this.acquireHolder(owner, target, family);
     }
     let pending = this.opening.get(owner);
     if (!pending) {
@@ -430,6 +449,79 @@ export class ConnectionManager implements Disposable {
     return holder !== undefined && sameTarget(holder.target, target)
       ? holder
       : await this.acquireHolder(owner, target, family);
+  }
+
+  /**
+   * True when the owner's session was opened before the settings of its connection (or its
+   * saved password) changed: it still talks to the old server, or with the old rights.
+   */
+  isStale(owner: string): boolean {
+    const held = this.holders.get(owner);
+    const config = held === undefined ? undefined : this.store.get(held.target.connectionId);
+    return (
+      held !== undefined &&
+      config !== undefined &&
+      this.openedWith.get(held.session)?.link !== this.linkOf(config)
+    );
+  }
+
+  /** The owners of a connection to move to its new settings; those at work are left alone. */
+  staleOwners(connectionId: string): StaleOwner[] {
+    const config = this.store.get(connectionId);
+    if (config === undefined) {
+      return [];
+    }
+    const settings = this.linkOf(config);
+    return [...this.holders].flatMap(([owner, held]) => {
+      const { connectionId: own } = held.target;
+      if (own !== connectionId || !this.isStale(owner) || this.isRunning(owner, held)) {
+        return [];
+      }
+      return [{ owner, inTransaction: hasTransaction(held), settings }];
+    });
+  }
+
+  /**
+   * Which server the owner's session talks to, as a key to compare; undefined when it holds
+   * none. Rows read from one server must never be saved to another.
+   */
+  serverOf(owner: string): string | undefined {
+    const held = this.holders.get(owner);
+    return held === undefined ? undefined : this.openedWith.get(held.session)?.server;
+  }
+
+  /**
+   * Keeps the owner on the session it has until the returned function is called, even when
+   * the connection is edited meanwhile: the statements of one run must not part ways between
+   * two servers. Disconnect still closes it.
+   */
+  pin(owner: string): () => void {
+    this.pins.set(owner, (this.pins.get(owner) ?? 0) + 1);
+    let held = true;
+    return () => {
+      if (!held) {
+        return;
+      }
+      held = false;
+      const left = (this.pins.get(owner) ?? 1) - 1;
+      if (left === 0) {
+        this.pins.delete(owner);
+      } else {
+        this.pins.set(owner, left);
+      }
+    };
+  }
+
+  private linkOf(config: ConnectionConfig): string {
+    return linkKeyOf(config, this.store.secretRevision(config.id));
+  }
+
+  private isRunning(owner: string, held: Holder): boolean {
+    return this.pins.has(owner) || (held.family === 'sql' && held.session.isBusy);
+  }
+
+  private hasWork(owner: string, held: Holder): boolean {
+    return this.isRunning(owner, held) || hasTransaction(held);
   }
 
   /** Gives up a session that is still being opened; it is closed as soon as it is there. */
@@ -779,6 +871,8 @@ export class ConnectionManager implements Disposable {
   ): Promise<Holder> {
     const { connectionId } = target;
     const config = this.configOf(connectionId);
+    // Taken before anything is read: a change made meanwhile makes the session stale.
+    const opened: OpenedWith = { link: this.linkOf(config), server: serverKeyOf(config) };
     this.setState(connectionId, { status: 'connecting' });
     try {
       const holder =
@@ -803,6 +897,7 @@ export class ConnectionManager implements Disposable {
         await holder.session.close().catch(() => undefined);
         throw new DbError('cancelled', msg('The connection was closed while it was being opened'));
       }
+      this.openedWith.set(holder.session, opened);
       this.holders.set(owner, holder);
       this.setState(connectionId, { status: 'connected' });
       this.logger.info(`Connected "${config.name}" for ${owner}`);
@@ -1405,7 +1500,12 @@ function familyMismatch(config: ConnectionConfig, wanted: DriverFamily): string 
 
 /** What the driver last said about the transaction; Redis has none to report. */
 function transactionOf(held: Holder | undefined): TransactionState | undefined {
-  return held?.family === 'sql' ? held.session.transactionState?.() : undefined;
+  return held?.family === 'sql' ? held.session.transactionState() : undefined;
+}
+
+function hasTransaction(held: Holder): boolean {
+  const state = transactionOf(held);
+  return state === 'open' || state === 'failed';
 }
 
 function keepAliveMsOf(config: ConnectionConfig): number {

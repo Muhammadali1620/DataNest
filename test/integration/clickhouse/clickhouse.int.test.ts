@@ -136,6 +136,17 @@ describe('clickhouse driver', () => {
     await runAll(session, 'USE datanest_test');
   });
 
+  it('follows a USE with comments around it, as a script has them', async () => {
+    const current = async () => firstColumn(await runAll(session, 'SELECT currentDatabase()'));
+    try {
+      await runAll(session, '-- to the empty one\nUSE datanest_empty');
+      expect(await current()).toEqual(['datanest_empty']);
+    } finally {
+      await runAll(session, 'USE datanest_test -- and back');
+    }
+    expect(await current()).toEqual(['datanest_test']);
+  });
+
   it('shows a format the statement asks for as lines of text', async () => {
     const result = await runAll(
       session,

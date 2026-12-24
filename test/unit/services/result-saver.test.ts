@@ -243,7 +243,7 @@ describe('ResultSaver', () => {
       expect(editor.editCell(id, 0, 1, text)).toEqual({ ok: false, error: 'saving' });
       expect(editor.rowAction(id, 'add', [])).toEqual({ ok: false, error: 'saving' });
       expect(
-        editor.fillCells(id, { top: 0, bottom: 1, columns: [1] }, { kind: 'value', input: text }),
+        editor.fillCells(id, [{ top: 0, bottom: 1, columns: [1] }], { kind: 'value', input: text }),
       ).toEqual({ ok: false, error: 'saving' });
       expect(editor.setFromFile(id, 0, 1, new Uint8Array([65]))).toEqual({
         ok: false,

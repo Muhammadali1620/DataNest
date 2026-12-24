@@ -69,6 +69,13 @@ export interface TableChange {
   readonly sort?: TableSort | null;
 }
 
+export interface ReloadOutcome {
+  /** False when the result is no table view, or the server refused the filter. */
+  readonly applied: boolean;
+  /** Why the filter was refused; the view then shows what it showed. */
+  readonly error?: string;
+}
+
 /**
  * A table view shows one table, so a new page, filter or order replaces what it showed
  * (a result with unsaved edits stays, see `Placement`) instead of adding a tab.
@@ -106,13 +113,13 @@ export class TableViewer {
   /**
    * Re-reads the table view that owns a result, with some of its settings changed.
    * A new filter starts at the first page and counts again; a new sort or page keeps
-   * the count it has. Returns false when the result is not a table view.
+   * the count it has.
    */
-  async reload(resultId: string, change: TableChange): Promise<boolean> {
+  async reload(resultId: string, change: TableChange): Promise<ReloadOutcome> {
     const summary = this.deps.results.get(resultId);
     const request = summary === undefined ? undefined : this.views.get(summary.documentUri);
     if (summary?.page === undefined || request === undefined) {
-      return false;
+      return { applied: false };
     }
     const filter = change.filter === undefined ? request.filter : (change.filter ?? undefined);
     const sort = change.sort === undefined ? request.sort : (change.sort ?? undefined);
@@ -120,7 +127,7 @@ export class TableViewer {
     const total = refiltered || change.exactCount === true ? undefined : summary.page.totalRows;
     const resorted = change.sort !== undefined;
     const pageSize = change.pageSize ?? request.pageSize;
-    await this.open({
+    const next: OpenTableRequest = {
       target: request.target,
       table: request.table,
       ...(request.kind === undefined ? {} : { kind: request.kind }),
@@ -134,8 +141,16 @@ export class TableViewer {
       ...(pageSize === undefined ? {} : { pageSize }),
       ...(filter === undefined ? {} : { filter }),
       ...(sort === undefined ? {} : { sort }),
-    });
-    return true;
+    };
+    // A filter the server refuses is a typing mistake, not a reason to take the rows away
+    // (V18.1); a view that already shows an error has none to keep.
+    const keepRows = change.filter !== undefined && summary.error === undefined;
+    const opened = await this.read(next, keepRows);
+    if ('refused' in opened) {
+      this.views.set(summary.documentUri, request);
+      return { applied: false, error: opened.refused };
+    }
+    return { applied: true };
   }
 
   /**
@@ -167,7 +182,7 @@ export class TableViewer {
     const driver = await this.deps.manager.driverOf(view.target.connectionId);
     const { dialect } = driver;
     const types =
-      dialect.comparisonLiteral === undefined || view.filter === undefined
+      view.filter === undefined || !needsColumns(dialect, view.filter)
         ? undefined
         : await this.columnTypes(
             await this.deps.manager.acquire(TableViewer.owner(documentUri), view.target),
@@ -189,6 +204,16 @@ export class TableViewer {
   }
 
   async open(request: OpenTableRequest): Promise<ResultSummary> {
+    const opened = await this.read(request, false);
+    // Without `keepRows` a failure is a result too.
+    return opened as ResultSummary;
+  }
+
+  /** Reads a page into the store; with `keepRows` a failure is returned instead of stored. */
+  private async read(
+    request: OpenTableRequest,
+    keepRows: boolean,
+  ): Promise<ResultSummary | { readonly refused: string }> {
     const documentUri = tableDocumentUri(request.target, request.table);
     const filter = isEmptyFilter(request.filter) ? undefined : request.filter;
     this.views.set(documentUri, {
@@ -213,7 +238,7 @@ export class TableViewer {
         request.target,
       );
       const types =
-        driver.dialect.comparisonLiteral === undefined || filter === undefined
+        filter === undefined || !needsColumns(driver.dialect, filter)
           ? undefined
           : await this.columnTypes(session, request.target, request.table);
       const where = buildWhere(driver.dialect, driver.id, filter, types);
@@ -271,6 +296,9 @@ export class TableViewer {
     } catch (error) {
       const dbError = toDbError(error);
       this.logger.warn(`Could not open ${request.table.name}: ${dbError.message}`, dbError);
+      if (keepRows) {
+        return { refused: dbError.message };
+      }
       return this.deps.results.add(
         {
           documentUri,
@@ -348,6 +376,11 @@ export class TableViewer {
       return undefined;
     }
   }
+}
+
+/** Whether the filter's SQL depends on the table's columns: typed values, or a WHERE to tidy. */
+function needsColumns(dialect: Dialect, filter: TableFilter): boolean {
+  return dialect.comparisonLiteral !== undefined || (filter.where ?? '').trim() !== '';
 }
 
 /** The sort as the grid shows it: a column index in the result. */

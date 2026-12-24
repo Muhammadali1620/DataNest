@@ -269,7 +269,8 @@ export function fieldsFrom(state: ConnectionFormState): FormFields {
 
 /** The proxy to send, when one is on (V10.2.5). */
 export function toProxy(fields: FormFields): ProxySettings | undefined {
-  if (!fields.useProxy || isFileDriver(fields.driver)) {
+  // The form offers no proxy where the driver goes to several servers, as it offers no SSH.
+  if (!fields.useProxy || isFileDriver(fields.driver) || !sshAllowed(fields)) {
     return undefined;
   }
   const typed = parsePort(fields.proxyPort);
@@ -410,7 +411,12 @@ export function toRedis(fields: FormFields): RedisSettings | undefined {
   };
 }
 
-/** SSH reaches one server only: Sentinels, clusters and replica sets hand out other addresses. */
+/** An SRV record says itself which ports its servers listen on, so the form asks for none. */
+export function portOffered(fields: Pick<FormFields, 'driver' | 'mongoMode'>): boolean {
+  return fields.driver !== 'mongodb' || fields.mongoMode !== 'srv';
+}
+
+/** SSH (or a proxy) reaches one server only: Sentinels, clusters and replica sets hand out other addresses. */
 export function sshAllowed(
   fields: Pick<FormFields, 'driver' | 'redisMode' | 'mongoMode'>,
 ): boolean {
@@ -594,7 +600,7 @@ export function toInput(fields: FormFields): ConnectionInput {
     };
   }
   const host = trim(fields.host);
-  const port = parsePort(fields.port);
+  const port = portOffered(fields) ? parsePort(fields.port) : undefined;
   const ssl = toSsl(fields);
   const user = trim(fields.user);
   const database = trim(fields.database);
@@ -602,7 +608,11 @@ export function toInput(fields: FormFields): ConnectionInput {
   const mongo = toMongo(fields);
   const elastic = toElastic(fields);
   const kafka = toKafka(fields);
-  const socket = supportsSocket(fields.driver) ? trim(fields.socket) : undefined;
+  // Sentinels and clusters are reached by their addresses: the form hides the socket then.
+  const socket =
+    supportsSocket(fields.driver) && !(fields.driver === 'redis' && redis !== undefined)
+      ? trim(fields.socket)
+      : undefined;
   const proxy = toProxy(fields);
   // An API key signs in alone: a user name would only confuse the server.
   const signsWithKey = elastic?.auth === 'apiKey';
@@ -830,6 +840,7 @@ export function problemsOf(fields: FormFields): ConnectionProblem[] {
   const port = fields.port.trim();
   if (
     !isFileDriver(fields.driver) &&
+    portOffered(fields) &&
     port !== '' &&
     parsePort(port) === undefined &&
     !problems.includes('port-invalid')
@@ -861,7 +872,7 @@ export function problemsOf(fields: FormFields): ConnectionProblem[] {
   }
   const proxyPort = fields.proxyPort.trim();
   if (
-    fields.useProxy &&
+    toProxy(fields) !== undefined &&
     proxyPort !== '' &&
     parsePort(proxyPort) === undefined &&
     !problems.includes('proxy-port-invalid')

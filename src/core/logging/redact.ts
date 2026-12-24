@@ -10,8 +10,10 @@ const URL_CREDENTIALS = /\b([a-z][a-z0-9+.-]*:\/\/[^\s:/?#@]*):([^\s@/]*)@/gi;
 const SECRET_PAIR =
   /(["']?)([\w-]*(?:password|passwd|pwd|secret|token|passphrase|api[_-]?key))\1(\s*[:=]\s*)("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|[^\s"',;&}]+)/gi;
 
-// CREATE USER ... IDENTIFIED BY 'x', ALTER ROLE ... PASSWORD 'x'
-const SQL_PASSWORD = /\b(IDENTIFIED\s+BY|PASSWORD)(\s+)('(?:[^']|'')*'|"(?:[^"]|"")*")/gi;
+// CREATE USER ... IDENTIFIED BY 'x', ... IDENTIFIED WITH plugin BY 'x' (MySQL 8),
+// ... IDENTIFIED VIA plugin USING PASSWORD('x') (MariaDB), ALTER ROLE ... PASSWORD 'x'
+const SQL_PASSWORD =
+  /\b(IDENTIFIED(?:\s+(?:WITH|VIA)\s+\S+)?\s+(?:BY|AS|USING)(?:\s+PASSWORD)?|PASSWORD)(\s*\(\s*|\s+|(?='))('(?:[^']|'')*'|"(?:[^"]|"")*")/gi;
 
 /** Replaces credentials in free text with `***`. */
 export function redactSecrets(text: string): string {

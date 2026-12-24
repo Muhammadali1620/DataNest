@@ -11,10 +11,16 @@ export { quoteIdentifier, quoteTable };
 
 const DATE_ONLY = /^\d{4}-\d{2}-\d{2}$/u;
 const MOMENT =
-  /^(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2})(:\d{2}(?:\.\d+)?)?\s*(Z|UTC|[+-]\d{2}(?::?\d{2})?)?$/iu;
+  /^(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2})(:\d{2}(?:\.\d+)?)?\s*(Z|UTC|[+-]\d{2}(?::?\d{2})?|(?<=\s)[a-z]+(?:\/[\w+-]+)+)?$/iu;
 
-/** `+03:00` from `Z`, `UTC`, `+03`, `+0300` or `+03:00`: the only spelling Oracle reads. */
+/**
+ * `+03:00` from `Z`, `UTC`, `+03`, `+0300` or `+03:00`: the only spelling of an offset
+ * Oracle reads. A region (`Europe/Berlin`) goes as it is.
+ */
 function zoneText(zone: string): string {
+  if (zone.includes('/')) {
+    return zone;
+  }
   if (/^(Z|UTC)$/iu.test(zone)) {
     return '+00:00';
   }

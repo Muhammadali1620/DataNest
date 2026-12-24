@@ -156,3 +156,21 @@ describe('cellJson on numbers JSON cannot write (V14.3)', () => {
     expect(cellJson(0)).toBe(0);
   });
 });
+
+describe('numbers inside JSON columns', () => {
+  const written = (text: string): string => JSON.stringify(cellJson({ kind: 'json', text }));
+
+  it('keep every digit the server sent', () => {
+    const text = '{"id":12345678901234567890,"p":0.1234567890123456789,"list":[1.10,-0,1e400]}';
+    expect(written(text)).toBe(text);
+    expect(written('9007199254740993')).toBe('9007199254740993');
+  });
+
+  it('stay plain numbers where a double says the same', () => {
+    expect(cellJson({ kind: 'json', text: '{"a":[1,2.5,-3]}' })).toEqual({ a: [1, 2.5, -3] });
+  });
+
+  it('do not touch digits inside strings', () => {
+    expect(written('{"a":"12345678901234567890"}')).toBe('{"a":"12345678901234567890"}');
+  });
+});

@@ -134,6 +134,6 @@ describe('mssql ddl', () => {
   it('replaces definitions through its own plan', () => {
     expect(
       ddl.replaceObject({ kind: 'view', name: 'v' }, ['CREATE VIEW v AS SELECT 1'], []).statements,
-    ).toContain('DROP VIEW IF EXISTS [v]');
+    ).toContain('CREATE OR ALTER VIEW v AS SELECT 1');
   });
 });

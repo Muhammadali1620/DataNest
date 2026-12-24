@@ -153,3 +153,48 @@ describe('ResultCopier', () => {
     expect((await ctx.copier.render({ resultId: id, format: 'csv' })).ok).toBe(true);
   });
 });
+
+describe('ResultCopier with several blocks (V18.2)', () => {
+  const rows: CellValue[][] = [1, 2, 3, 4].map((id) => [id, `n${id}`]);
+
+  it('copies the picked cells only, rows in order, blocks clamped to the result', async () => {
+    const { results, copier } = setup();
+    const { id } = add(results, rows);
+    const reply = await copier.render({
+      resultId: id,
+      format: 'csv',
+      top: 0,
+      bottom: 3,
+      columns: [0, 1],
+      blocks: [
+        { top: 3, bottom: 99, columns: [1] },
+        { top: 0, bottom: 0, columns: [0] },
+      ],
+    });
+    expect(reply).toEqual({ ok: true, text: 'id,name\r\n1,\r\n,n4\r\n', rows: 2 });
+  });
+
+  it('counts the rows of the blocks, not of the frame around them', async () => {
+    const { results, copier } = setup();
+    const { id } = add(
+      results,
+      Array.from({ length: MAX_COPY_ROWS + 2 }, (_, row) => [row, 'x']),
+    );
+    const frame = { resultId: id, format: 'csv' as const, top: 0, bottom: MAX_COPY_ROWS + 1 };
+    const far = await copier.render({
+      ...frame,
+      columns: [0],
+      blocks: [
+        { top: 0, bottom: 0, columns: [0] },
+        { top: MAX_COPY_ROWS + 1, bottom: MAX_COPY_ROWS + 1, columns: [0] },
+      ],
+    });
+    expect(far).toMatchObject({ ok: true, rows: 2 });
+    expect(
+      await copier.render({
+        ...frame,
+        blocks: [{ top: 0, bottom: MAX_COPY_ROWS + 1, columns: [0] }],
+      }),
+    ).toEqual({ ok: false, error: 'too-many-rows' });
+  });
+});

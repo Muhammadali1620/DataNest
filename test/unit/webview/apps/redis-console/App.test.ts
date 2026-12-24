@@ -170,3 +170,39 @@ describe('Redis console page', () => {
     expect(screen.getByTestId('output').textContent).not.toContain('(error) y');
   });
 });
+
+describe('Redis console page: a command that blocks (V18)', () => {
+  it('can be stopped however long it has been running', async () => {
+    const { host, input } = await open();
+    let end: () => void = () => undefined;
+    host.handle(
+      'run',
+      async () =>
+        await new Promise((resolve) => {
+          end = () => {
+            resolve({});
+          };
+        }),
+    );
+    const stop = vi.fn(() => {
+      end();
+      return {};
+    });
+    host.handle('stop', stop);
+    vi.useFakeTimers();
+    try {
+      await fireEvent.input(input, { target: { value: 'BLPOP q 0' } });
+      await fireEvent.keyDown(input, { key: 'Enter' });
+      await vi.advanceTimersByTimeAsync(600_000);
+      const button = screen.getByRole<HTMLButtonElement>('button', { name: 'Stop' });
+      expect(button.disabled).toBe(false);
+      expect(screen.getByTestId('output').textContent).not.toContain('timed out');
+      await fireEvent.click(button);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(stop).toHaveBeenCalledTimes(1);
+      expect(button.disabled).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});

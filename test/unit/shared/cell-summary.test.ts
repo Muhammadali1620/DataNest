@@ -13,7 +13,7 @@ function summary(
   bottom = rows.length - 1,
 ): CellSummary | undefined {
   return runSteps(
-    summarySteps((offset, count) => rows.slice(offset, offset + count), top, bottom, columns),
+    summarySteps((offset, count) => rows.slice(offset, offset + count), [{ top, bottom, columns }]),
   );
 }
 
@@ -92,9 +92,7 @@ describe('summarySteps', () => {
         reads.push(count);
         return rows.slice(offset, offset + count);
       },
-      0,
-      4999,
-      [0],
+      [{ top: 0, bottom: 4999, columns: [0] }],
     );
     let yields = 0;
     let next = steps.next();
@@ -109,7 +107,9 @@ describe('summarySteps', () => {
 
   it('stops early when the rows run out, and gives up when they are gone', () => {
     expect(summary([[1], [2]], [0], 0, 10)).toMatchObject({ cells: 2, sum: '3' });
-    expect(runSteps(summarySteps(() => undefined, 0, 3, [0]))).toBeUndefined();
+    expect(
+      runSteps(summarySteps(() => undefined, [{ top: 0, bottom: 3, columns: [0] }])),
+    ).toBeUndefined();
   });
 });
 

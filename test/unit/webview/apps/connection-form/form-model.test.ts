@@ -5,6 +5,7 @@ import {
   parsePort,
   passwordChange,
   PROBLEM_MESSAGES,
+  portOffered,
   problemMessage,
   problemsOf,
   toDraft,
@@ -1132,6 +1133,24 @@ describe('Redis fields (V7.1)', () => {
     expect(problemsOf(redis(tunnel))).toContain('ssh-host-empty');
   });
 
+  it('leaves the proxy and the socket out for Sentinels and clusters (V18)', () => {
+    for (const redisMode of ['sentinel', 'cluster'] as const) {
+      const form = redis({
+        redisMode,
+        masterName: 'm',
+        useProxy: true,
+        proxyHost: 'p',
+        socket: '/run/redis.sock',
+      });
+      expect(toInput(form).proxy).toBeUndefined();
+      expect(toInput(form).socket).toBeUndefined();
+      expect(problemsOf(form)).toEqual([]);
+      // Without the socket the address is needed again, and its box says so.
+      expect(problemsOf({ ...form, host: '' })).toEqual(['host-empty']);
+    }
+    expect(toInput(redis({ socket: '/run/redis.sock' })).socket).toBe('/run/redis.sock');
+  });
+
   it('moves a default port along with the mode, but keeps a typed one', () => {
     const form = redis();
     changeRedisMode(form, 'sentinel');
@@ -1247,6 +1266,31 @@ describe('MongoDB fields (V7.5)', () => {
     expect(typed).toMatchObject({ port: '7017', sslMode: 'require' });
   });
 
+  it('sends no port with an SRV record, whatever the hidden box still holds (V18)', () => {
+    for (const port of ['27017', 'abc', '99999']) {
+      const srv = mongo({ mongoMode: 'srv', port });
+      expect(portOffered(srv)).toBe(false);
+      expect(toInput(srv)).not.toHaveProperty('port');
+      expect(problemsOf(srv)).toEqual([]);
+    }
+    // The mode belongs to MongoDB: another driver keeps its port.
+    const other = fields({ driver: 'mysql', mongoMode: 'srv', port: '3307' });
+    expect(portOffered(other)).toBe(true);
+    expect(toInput(other).port).toBe(3307);
+  });
+
+  it('sends no proxy where the form offers none, and does not check it (V18)', () => {
+    const proxy = { useProxy: true, proxyHost: 'p', proxyPort: 'abc' };
+    for (const mongoMode of ['replicaSet', 'srv'] as const) {
+      expect(toInput(mongo({ mongoMode, ...proxy })).proxy).toBeUndefined();
+      expect(problemsOf(mongo({ mongoMode, ...proxy }))).toEqual([]);
+      expect(problemsOf(mongo({ mongoMode, useProxy: true }))).toEqual([]);
+      expect(toDraft(mongo({ mongoMode, ...proxy }))).not.toHaveProperty('proxyPassword');
+    }
+    expect(toInput(mongo({ ...proxy, proxyPort: '1081' })).proxy).toMatchObject({ port: 1081 });
+    expect(problemsOf(mongo(proxy))).toContain('proxy-port-invalid');
+  });
+
   it('allows SSH only to one server', () => {
     expect(sshAllowed(mongo())).toBe(true);
     expect(sshAllowed(mongo({ mongoMode: 'replicaSet' }))).toBe(false);
@@ -1254,12 +1298,11 @@ describe('MongoDB fields (V7.5)', () => {
     expect(toInput(mongo({ mongoMode: 'srv', useSsh: true })).ssh).toBeUndefined();
   });
 
-  it('blocks a member list that cannot be read, and an SRV with a port', () => {
+  it('blocks a member list that cannot be read', () => {
     expect(problemsOf(mongo({ mongoMode: 'replicaSet', mongoNodes: 'b:x' }))).toContain(
       'mongo-node-invalid',
     );
     expect(problemsOf(mongo({ mongoMode: 'direct', mongoNodes: 'b:x' }))).toEqual([]);
-    expect(problemsOf(mongo({ mongoMode: 'srv' }))).toContain('mongo-srv-port');
     for (const problem of [
       'mongo-node-invalid',
       'mongo-too-many-nodes',

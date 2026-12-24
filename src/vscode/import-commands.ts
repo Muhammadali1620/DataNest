@@ -10,7 +10,7 @@ import type { ConnectionStore } from '../services/connection-store';
 import { TableImporter } from '../services/import/table-import';
 import type { MetadataCache } from '../services/metadata-cache';
 import { readTextChunks } from '../services/text-file';
-import { changeVerdict, policyOf } from '../services/write-policy';
+import { changeVerdict, livePolicy } from '../services/write-policy';
 import { DataImportModel } from './panels/data-import-model';
 import { DataImportPanel } from './panels/data-import-panel';
 import { TestDataModel } from './panels/test-data-model';
@@ -47,7 +47,7 @@ export function importCommandHandlers(deps: ImportCommandDeps): {
     await importInto(target.connectionId, tableRefOf(target));
   };
   const importInto = async (connectionId: string, table: TableRef): Promise<void> => {
-    const policy = policyOf(deps.store.get(connectionId));
+    const policy = livePolicy(() => deps.store.get(connectionId));
     if (changeVerdict(policy) === 'refuse') {
       void vscode.window.showErrorMessage(
         vscode.l10n.t('"{0}" is read-only: data cannot be imported into it.', policy.name),
@@ -104,7 +104,7 @@ export function importCommandHandlers(deps: ImportCommandDeps): {
       );
       return;
     }
-    const policy = policyOf(deps.store.get(target.connectionId));
+    const policy = livePolicy(() => deps.store.get(target.connectionId));
     if (changeVerdict(policy) === 'refuse') {
       void vscode.window.showErrorMessage(
         vscode.l10n.t('"{0}" is read-only: data cannot be inserted.', policy.name),

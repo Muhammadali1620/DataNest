@@ -245,7 +245,7 @@ describe('TableViewer', () => {
       const first = await viewer.open({ target: target(), table });
       results.addRow(first.id);
       const next = await viewer.reload(first.id, { offset: 100 });
-      expect(next).toBe(true);
+      expect(next).toEqual({ applied: true });
       expect(results.get(first.id)).toBeDefined();
       expect(tabs()).toHaveLength(2);
     });
@@ -332,7 +332,7 @@ describe('TableViewer', () => {
         const ok = await viewer.reload(first.id, {
           filter: { conditions: [{ column: 'a', operator: 'isNull' }] },
         });
-        expect(ok).toBe(true);
+        expect(ok).toEqual({ applied: true });
         const sqls = executed();
         expect(sqls.at(-2)).toBe('SELECT * FROM "orders" WHERE "a" IS NULL LIMIT 100 OFFSET 0');
         expect(sqls.at(-1)).toBe('SELECT COUNT(*) FROM "orders" WHERE "a" IS NULL');
@@ -376,7 +376,7 @@ describe('TableViewer', () => {
         const second = await viewer.reload(first.id, {
           filter: { conditions: [{ column: 'a', operator: 'isNull' }] },
         });
-        expect(second).toBe(true);
+        expect(second).toEqual({ applied: true });
         expect(executed().find((sql) => sql.includes('WHERE'))).toContain('ORDER BY "b" DESC');
       });
 
@@ -399,12 +399,45 @@ describe('TableViewer', () => {
         const first = await viewer.open({
           target: target(),
           table,
-          filter: { conditions: [], where: 'a = ;' },
+          filter: { conditions: [], where: "a = 'x" },
         });
         expect(first.error).toBeDefined();
-        expect(await viewer.reload(first.id, { filter: null })).toBe(true);
+        expect(await viewer.reload(first.id, { filter: null })).toEqual({
+          applied: true,
+        });
         const latest = results.forDocument(tableDocumentUri(target(), table)).at(-1);
         expect(latest?.error).toBeUndefined();
+      });
+
+      it('keeps the rows when a filter is refused, and says why (V18.1)', async () => {
+        const first = await viewer.open({ target: target(), table });
+        const uri = tableDocumentUri(target(), table);
+        const refused = await viewer.reload(first.id, {
+          filter: { conditions: [], where: "a = 'x" },
+        });
+        expect(refused.applied).toBe(false);
+        expect(refused.error).toContain('unclosed quote');
+        expect(results.forDocument(uri).map((result) => result.id)).toEqual([first.id]);
+        // The refused filter is forgotten: the next page is read as before.
+        await viewer.reload(first.id, { offset: 100 });
+        expect(executed().at(-1)).not.toContain('WHERE');
+      });
+
+      it('tidies a typed WHERE by the columns of the table', async () => {
+        const driver = drivers.driver('mysql');
+        driver.sessionMetadata.columns = [
+          { name: 'deletedAt', dataType: 'int', nullable: false, primaryKey: false },
+          { name: 'status', dataType: 'text', nullable: true, primaryKey: false },
+        ];
+        await viewer.open({
+          target: target(),
+          table,
+          filter: { conditions: [], where: 'where DELETEDAT = 0 and status > 5;' },
+        });
+        const read = executed().find((sql) => sql.startsWith('SELECT *'));
+        expect(read).toContain('"deletedAt" = 0 and "status" > 5');
+        const full = await viewer.fullQuery(tableDocumentUri(target(), table));
+        expect(full?.sql).toContain('"deletedAt" = 0');
       });
 
       it('refuses a result that is not a table view or no longer exists', async () => {
@@ -417,8 +450,8 @@ describe('TableViewer', () => {
           truncated: false,
           durationMs: 1,
         });
-        expect(await viewer.reload(plain.id, { offset: 10 })).toBe(false);
-        expect(await viewer.reload('result-nope', { offset: 10 })).toBe(false);
+        expect(await viewer.reload(plain.id, { offset: 10 })).toEqual({ applied: false });
+        expect(await viewer.reload('result-nope', { offset: 10 })).toEqual({ applied: false });
       });
     });
   });

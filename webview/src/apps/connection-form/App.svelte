@@ -54,6 +54,7 @@
     type FormFields,
     moveJump,
     newHopFields,
+    portOffered,
     problemMessage,
     problemsOf,
     proxyPortAfterKind,
@@ -467,7 +468,7 @@
               </span>
             </Field>
           {:else}
-            <div class="pair">
+            <div class="pair" class:single={!portOffered(fields)}>
               <Field
                 label={t('form.host')}
                 required={!(supportsSocket(fields.driver) && fields.socket.trim() !== '')}
@@ -509,21 +510,23 @@
                   autocomplete="off"
                 />
               </Field>
-              <Field
-                label={t('form.port')}
-                error={errorFor('port-invalid')}
-                hint={defaultPort === undefined ? undefined : t('form.portHint', defaultPort)}
-              >
-                <input
-                  class="control"
-                  bind:value={fields.port}
-                  inputmode="numeric"
-                  maxlength={5}
-                  aria-invalid={errorFor('port-invalid') !== undefined}
-                  aria-label={t('form.port')}
-                  autocomplete="off"
-                />
-              </Field>
+              {#if portOffered(fields)}
+                <Field
+                  label={t('form.port')}
+                  error={errorFor('port-invalid')}
+                  hint={defaultPort === undefined ? undefined : t('form.portHint', defaultPort)}
+                >
+                  <input
+                    class="control"
+                    bind:value={fields.port}
+                    inputmode="numeric"
+                    maxlength={5}
+                    aria-invalid={errorFor('port-invalid') !== undefined}
+                    aria-label={t('form.port')}
+                    autocomplete="off"
+                  />
+                </Field>
+              {/if}
             </div>
 
             {#if supportsSocket(fields.driver) && !(isRedis && fields.redisMode !== 'standalone')}
@@ -1367,6 +1370,10 @@
     display: grid;
     grid-template-columns: minmax(0, 2fr) minmax(0, 1fr);
     gap: 12px;
+  }
+
+  .pair.single {
+    grid-template-columns: 1fr;
   }
 
   .row {

@@ -9,6 +9,7 @@
   import type { Translate } from '../../lib/i18n';
   import { formatJson, minifyJson } from './json-view';
   import { viewOf } from './value-view';
+  import { topLayer } from '../../lib/top-layer';
 
   interface Props {
     columnName: string;
@@ -113,6 +114,7 @@
 </script>
 
 <div
+  use:topLayer
   class="modal-backdrop fade-in"
   role="presentation"
   onpointerdown={(event) => {

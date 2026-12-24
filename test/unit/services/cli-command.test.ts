@@ -111,7 +111,7 @@ describe('cliCommand', () => {
 
   it('runs sqlcmd with SQLCMDPASSWORD, an instance by name, and encryption', () => {
     expect(
-      cliCommand(config({ driver: 'mssql', host: 'srv/SQLEXPRESS' }), 'sqlcmd', undefined, 'pw'),
+      cliCommand(config({ driver: 'mssql', host: 'srv\\SQLEXPRESS' }), 'sqlcmd', undefined, 'pw'),
     ).toEqual({
       program: 'sqlcmd',
       args: ['-S', 'srv\\SQLEXPRESS', '-U', 'app', '-d', 'shop'],
@@ -286,5 +286,29 @@ describe('findOnPath', () => {
         present.has(path),
       ),
     ).toBe(win32.join('C:\\pg\\bin', 'psql.EXE'));
+  });
+});
+
+describe('a client that would reach another server', () => {
+  const express = { driver: 'mssql', host: 'srv\\SQLEXPRESS' } as const;
+  const serverOf = (overrides: Partial<ConnectionConfig>, tunnel = false) =>
+    cliCommand(
+      config({ ...express, ...overrides }),
+      'sqlcmd',
+      tunnel ? { host: '127.0.0.1', port: 7005 } : undefined,
+      undefined,
+    )?.args[1];
+
+  it('goes to a named instance by its name, and to its port when one is given', () => {
+    expect(serverOf({})).toBe('srv\\SQLEXPRESS');
+    expect(serverOf({ port: 1444 })).toBe('srv,1444');
+    expect(serverOf({}, true)).toBe('127.0.0.1,7005');
+  });
+
+  it('is not opened for ClickHouse behind a tunnel, which leads to the HTTP port', () => {
+    const clickhouse = config({ driver: 'clickhouse' });
+    const endpoint = { host: '127.0.0.1', port: 7006 };
+    expect(cliCommand(clickhouse, 'clickhouse-client', endpoint, undefined)).toBeUndefined();
+    expect(cliCommand(clickhouse, 'clickhouse-client', undefined, undefined)).toBeDefined();
   });
 });

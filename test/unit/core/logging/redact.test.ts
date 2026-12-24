@@ -71,6 +71,19 @@ describe('redactSecrets', () => {
       ["CREATE USER 'bob'@'%' IDENTIFIED BY 'pa''ss'", "CREATE USER 'bob'@'%' IDENTIFIED BY '***'"],
       ["ALTER ROLE app WITH PASSWORD 'x1'", "ALTER ROLE app WITH PASSWORD '***'"],
       ["alter user u identified   by 'q'", "alter user u identified   by '***'"],
+      [
+        "CREATE USER u IDENTIFIED WITH caching_sha2_password BY 'x' REQUIRE SSL",
+        "CREATE USER u IDENTIFIED WITH caching_sha2_password BY '***' REQUIRE SSL",
+      ],
+      [
+        "ALTER USER u IDENTIFIED WITH 'mysql_native_password' AS '*HASH'",
+        "ALTER USER u IDENTIFIED WITH 'mysql_native_password' AS '***'",
+      ],
+      [
+        "CREATE USER u IDENTIFIED VIA ed25519 USING PASSWORD('x')",
+        "CREATE USER u IDENTIFIED VIA ed25519 USING PASSWORD('***')",
+      ],
+      ["GRANT ALL ON *.* TO u IDENTIFIED BY'x'", "GRANT ALL ON *.* TO u IDENTIFIED BY'***'"],
       ['CREATE ROLE r PASSWORD "dq"', "CREATE ROLE r PASSWORD '***'"],
     ])('masks %s', (input, expected) => {
       expect(redactSecrets(input)).toBe(expected);

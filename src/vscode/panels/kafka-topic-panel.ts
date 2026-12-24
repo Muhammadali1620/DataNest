@@ -3,6 +3,7 @@
 // topic goes.
 
 import * as vscode from 'vscode';
+import type { Disposable } from '../../core/disposable';
 import type { Logger } from '../../core/logging/logger';
 import { changeVerdict, type WritePolicy } from '../../services/write-policy';
 import {
@@ -12,6 +13,7 @@ import {
 } from '../../shared/protocols/kafka-topic';
 import { RpcPeer } from '../../shared/rpc';
 import type { KafkaTopicModel } from './kafka-topic-model';
+import { followPolicy, type SettingsEvent } from './policy-follower';
 import { createWebviewAppPanel, webviewTransport } from './webview-panel';
 
 export interface KafkaTopicPanelDeps {
@@ -19,7 +21,9 @@ export interface KafkaTopicPanelDeps {
   readonly logger: Logger;
   readonly connectionId: string;
   readonly model: KafkaTopicModel;
+  /** The policy of the moment (`livePolicy`): the connection may be edited while this is open. */
   readonly policy: WritePolicy;
+  readonly onSettingsChange: SettingsEvent;
   /** Called after the topic was deleted, so the tree can follow. */
   readonly onDeleted: (connectionId: string, topic: string) => void;
 }
@@ -38,6 +42,7 @@ export class KafkaTopicPanel implements vscode.Disposable {
   private readonly log: Logger;
   private readonly aborts = new Set<AbortController>();
   private state: KafkaTopicState | undefined;
+  private readonly following: Disposable;
   private disposed = false;
 
   /** Opens the page of a topic, or brings its open page forward and reads it again. */
@@ -130,6 +135,11 @@ export class KafkaTopicPanel implements vscode.Disposable {
         this.rpc.emit('state', this.state);
       }
     });
+    this.following = followPolicy(deps.policy, deps.onSettingsChange, () => {
+      if (this.state !== undefined) {
+        this.push(deps.model.state());
+      }
+    });
     this.panel.onDidDispose(() => {
       this.dispose();
     });
@@ -140,6 +150,7 @@ export class KafkaTopicPanel implements vscode.Disposable {
       return;
     }
     this.disposed = true;
+    this.following.dispose();
     this.deps.model.stopTail();
     for (const abort of this.aborts) {
       abort.abort();

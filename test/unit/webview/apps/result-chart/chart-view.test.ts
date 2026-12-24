@@ -11,6 +11,7 @@ import {
   pointText,
   type Shape,
   spacedLabels,
+  tipPosition,
 } from '../../../../../webview/src/apps/result-chart/chart-view';
 
 const data = (parts: Partial<ChartDataView> = {}): ChartDataView => ({
@@ -243,5 +244,20 @@ describe('keyboard cursor helpers', () => {
   it('names the folded slice of a pie', () => {
     const view = data({ labels: ['a', ''], series: [{ name: 'v', values: [1, 2] }], folded: 3 });
     expect(pointText(view, 1, { otherLabel: 'Other' })).toBe('Other: v 2');
+  });
+});
+
+describe('tipPosition (V18)', () => {
+  const area = { width: 400, height: 200 };
+
+  it.each([
+    [{ x: 50, y: 40 }, 'left: 64px; top: 50px'],
+    [{ x: 390, y: 40 }, 'right: 24px; top: 50px'],
+    [{ x: 50, y: 190 }, 'left: 64px; bottom: 20px'],
+    [{ x: 390, y: 190 }, 'right: 24px; bottom: 20px'],
+    // The middle belongs to the first half: right and down, as a tooltip usually goes.
+    [{ x: 200, y: 100 }, 'left: 214px; top: 110px'],
+  ])('puts the tooltip of %j on the side with more room', (at, style) => {
+    expect(tipPosition(at, area)).toBe(style);
   });
 });

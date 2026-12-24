@@ -272,7 +272,7 @@ export function toolCommandHandlers(deps: ToolCommandDeps): {
       await lease.release();
       void vscode.window.showInformationMessage(
         vscode.l10n.t(
-          'The command-line client cannot reach this kind of setup (a cluster, Sentinels or a replica set)',
+          'The command-line client cannot reach this kind of setup (a cluster, Sentinels, a replica set, or ClickHouse through a tunnel)',
         ),
       );
       return;

@@ -1771,13 +1771,52 @@ describe('connection form App: compatible servers (V6.5)', () => {
       expect(screen.getByTestId('redis-ssh-note').textContent).toContain('replica sets');
     });
 
-    it('clears the port and turns TLS on for an SRV record', async () => {
-      await mongoForm();
-      await fireEvent.change(screen.getByLabelText('Servers'), { target: { value: 'srv' } });
-      await waitFor(() => {
-        expect(field('Port').value).toBe('');
+    it('asks for no port and turns TLS on for an SRV record, and saves (V18)', async () => {
+      const { host } = await mongoForm({
+        name: 'Atlas',
+        driver: 'mongodb',
+        host: 'c.example.net',
+        port: 27017,
       });
+      const drafts: ConnectionDraft[] = [];
+      host.handle('save', (draft) => {
+        drafts.push(draft);
+        return { connectionId: 'c1' };
+      });
+      const servers = screen.getByLabelText('Servers');
+      await fireEvent.change(servers, { target: { value: 'srv' } });
+      expect(screen.queryByLabelText('Port')).toBeNull();
       expect(screen.getByText(/without a port/)).toBeTruthy();
+      await fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+      await waitFor(() => {
+        expect(drafts).toHaveLength(1);
+      });
+      expect(drafts[0]?.input).toMatchObject({
+        mongo: { mode: 'srv' },
+        ssl: { mode: 'verify-full' },
+      });
+      expect(drafts[0]?.input).not.toHaveProperty('port');
+      await fireEvent.change(servers, { target: { value: 'direct' } });
+      expect(field('Port').value).toBe('27017');
+    });
+
+    it('saves a replica set without the proxy that was on for one server (V18)', async () => {
+      const { host } = await mongoForm({ name: 'S', driver: 'mongodb', host: 'h', port: 27017 });
+      const drafts: ConnectionDraft[] = [];
+      host.handle('save', (draft) => {
+        drafts.push(draft);
+        return { connectionId: 'c1' };
+      });
+      await fireEvent.click(screen.getByTestId('use-proxy'));
+      await fireEvent.input(screen.getByTestId('proxy-host'), { target: { value: 'p' } });
+      await fireEvent.change(screen.getByLabelText('Servers'), { target: { value: 'replicaSet' } });
+      expect(screen.queryByTestId('use-proxy')).toBeNull();
+      expect(screen.getByTestId('redis-ssh-note').textContent).toContain('or a proxy');
+      await fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+      await waitFor(() => {
+        expect(drafts).toHaveLength(1);
+      });
+      expect(drafts[0]?.input).not.toHaveProperty('proxy');
     });
 
     it('marks a member that is not host:port', async () => {

@@ -272,6 +272,38 @@ describe('editing objects on postgres', () => {
     ]);
   });
 
+  it('keeps the options of a view: who its rows are checked for, and what it lets in', async () => {
+    const options = async (name: string) =>
+      (
+        await e.sql(
+          `SELECT o.option_name || '=' || o.option_value
+           FROM pg_class c, pg_options_to_table(c.reloptions) o
+           WHERE c.oid = '${name}'::regclass ORDER BY 1`,
+        )
+      ).map((row) => row[0]);
+    await e.sql(
+      `CREATE OR REPLACE VIEW edit_view WITH (security_barrier, security_invoker = true)
+       AS SELECT 'one'::text AS answer`,
+    );
+    const view: ObjectRef = { kind: 'view', name: 'edit_view' };
+    const script = await e.open(view);
+    expect(script).toContain("security_invoker='true'");
+    await e.apply(view, script.replace("'one'", "'three'"));
+    expect(await e.sql('SELECT answer FROM edit_view')).toEqual([['three']]);
+    expect(await options('edit_view')).toEqual(['security_barrier=true', 'security_invoker=true']);
+
+    await e.sql(
+      'CREATE VIEW edit_checked AS SELECT id, what FROM edit_log WHERE id > 0 WITH LOCAL CHECK OPTION',
+    );
+    try {
+      const checked: ObjectRef = { kind: 'view', name: 'edit_checked' };
+      await e.apply(checked, (await e.open(checked)).replace('id > 0', 'id > 1'));
+      expect(await options('edit_checked')).toEqual(['check_option=local']);
+    } finally {
+      await e.sql('DROP VIEW edit_checked');
+    }
+  });
+
   it('replaces a trigger on its table', async () => {
     const trigger: ObjectRef = { kind: 'trigger', name: 'edit_trigger', table: 'edit_log' };
     const script = await e.open(trigger);

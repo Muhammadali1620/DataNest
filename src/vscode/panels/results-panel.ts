@@ -12,7 +12,7 @@ import type { ResultLinks } from '../../services/result-links';
 import type { TableFilter } from '../../shared/table-filter';
 import type { ResultCopier } from '../../services/result-copier';
 import type { ResultSaver } from '../../services/result-saver';
-import type { TableChange } from '../../services/table-view';
+import type { ReloadOutcome, TableChange } from '../../services/table-view';
 import type { ResultStore } from '../../services/result-store';
 import { retainedBytes } from '../../shared/binary-bytes';
 import { wireValue } from '../../shared/cell-value';
@@ -28,6 +28,7 @@ import type { ResultsPosition } from '../../shared/results-look';
 import {
   LOAD_ALL_WARNING_ROWS,
   MAX_CLIPBOARD_CHARS,
+  MAX_ERROR_CHARS,
   MAX_PAGE_SIZE,
   MAX_SEARCH_HITS,
   resultGridProtocol,
@@ -48,7 +49,7 @@ export interface ResultsPanelDeps {
   readonly editor: ResultEditor;
   readonly saver: ResultSaver;
   /** Re-reads a table view with another page, filter or order; absent outside table views. */
-  readonly reloadTable?: (resultId: string, change: TableChange) => Promise<boolean>;
+  readonly reloadTable?: (resultId: string, change: TableChange) => Promise<ReloadOutcome>;
   /** Finds the row a foreign key cell points at. */
   readonly links: ResultLinks;
   /** Opens a table filtered to the related row, in that table's own panel. */
@@ -353,8 +354,8 @@ export class ResultsPanel implements vscode.Disposable {
     this.rpc.handle('rowAction', ({ resultId, action, rows }) =>
       this.deps.editor.rowAction(resultId, action, rows),
     );
-    this.rpc.handle('fillCells', ({ resultId, top, bottom, columns, fill }) => {
-      const done = this.deps.editor.fillCells(resultId, { top, bottom, columns }, fill);
+    this.rpc.handle('fillCells', ({ resultId, top, bottom, columns, blocks, fill }) => {
+      const done = this.deps.editor.fillCells(resultId, blocks ?? [{ top, bottom, columns }], fill);
       return done.ok
         ? {
             ok: true,
@@ -374,9 +375,11 @@ export class ResultsPanel implements vscode.Disposable {
       if (summary?.page !== undefined && name !== undefined) {
         // A table view is paged, so the server must order the whole table, not one page.
         const applied =
-          (await this.deps.reloadTable?.(resultId, {
-            sort: direction === undefined ? null : { column: name, direction },
-          })) ?? false;
+          (
+            await this.deps.reloadTable?.(resultId, {
+              sort: direction === undefined ? null : { column: name, direction },
+            })
+          )?.applied ?? false;
         return { resultId, applied };
       }
       const sorted = await this.deps.results.sort(resultId, column, direction);
@@ -398,7 +401,7 @@ export class ResultsPanel implements vscode.Disposable {
       return { text: text.slice(0, MAX_CLIPBOARD_CHARS) };
     });
     this.rpc.handle('pageTo', async ({ resultId, offset }) => {
-      const applied = (await this.deps.reloadTable?.(resultId, { offset })) ?? false;
+      const applied = (await this.deps.reloadTable?.(resultId, { offset }))?.applied ?? false;
       return { resultId, applied };
     });
     this.rpc.handle('followLink', async (params) => {
@@ -417,16 +420,20 @@ export class ResultsPanel implements vscode.Disposable {
       await vscode.env.clipboard.writeText(outcome.text);
       return { ok: true, rows: outcome.rows };
     });
-    this.rpc.handle('summarize', async ({ resultId, top, bottom, columns }) => {
-      const summary = await this.deps.results.summarize(resultId, top, bottom, columns);
+    this.rpc.handle('summarize', async ({ resultId, top, bottom, columns, blocks }) => {
+      const summary = await this.deps.results.summarize(
+        resultId,
+        blocks ?? [{ top, bottom, columns }],
+      );
       return summary === undefined ? { stale: true } : { ...summary };
     });
     this.rpc.handle('pageSize', async ({ resultId, pageSize }) => {
-      const applied = (await this.deps.reloadTable?.(resultId, { pageSize })) ?? false;
+      const applied = (await this.deps.reloadTable?.(resultId, { pageSize }))?.applied ?? false;
       return { resultId, applied };
     });
     this.rpc.handle('countRows', async ({ resultId }) => {
-      const applied = (await this.deps.reloadTable?.(resultId, { exactCount: true })) ?? false;
+      const applied =
+        (await this.deps.reloadTable?.(resultId, { exactCount: true }))?.applied ?? false;
       return { resultId, applied };
     });
     this.rpc.handle('loadAll', async ({ resultId }) => {
@@ -459,12 +466,17 @@ export class ResultsPanel implements vscode.Disposable {
           return { resultId, applied: false };
         }
       }
-      const applied = (await this.deps.reloadTable?.(resultId, { pageSize: rows })) ?? false;
+      const applied =
+        (await this.deps.reloadTable?.(resultId, { pageSize: rows }))?.applied ?? false;
       return { resultId, applied };
     });
     this.rpc.handle('filterTable', async ({ resultId, filter }) => {
-      const applied = (await this.deps.reloadTable?.(resultId, { filter })) ?? false;
-      return { resultId, applied };
+      const outcome = await this.deps.reloadTable?.(resultId, { filter });
+      return {
+        resultId,
+        applied: outcome?.applied ?? false,
+        ...(outcome?.error === undefined ? {} : { error: outcome.error.slice(0, MAX_ERROR_CHARS) }),
+      };
     });
     this.rpc.handle('search', async ({ resultId, text }) => {
       // Undefined when a newer search overtook this one (or the result is gone): the

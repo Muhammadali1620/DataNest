@@ -276,6 +276,13 @@ generate.from(count: 2000000000, fn: (n) => n, start: 2000-01-01T00:00:00Z, stop
       ]);
     });
 
+    it('keeps every digit of an integer past 2^53', async () => {
+      const events = await run(session, 'SELECT used FROM "mem"');
+      expect(rowsOf(events).map((row) => row[1])).toEqual([
+        { kind: 'bigint', text: '9007199254740993' },
+      ]);
+    });
+
     it('runs SHOW statements', async () => {
       const events = await run(session, 'SHOW MEASUREMENTS');
       expect(rowsOf(events)).toEqual([['cpu'], ['mem']]);

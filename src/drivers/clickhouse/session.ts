@@ -10,6 +10,7 @@ import {
 } from '@clickhouse/client';
 import { DbError } from '../../core/errors';
 import { leadingKeyword } from '../../core/sql/statement-kind';
+import { isTrivia, syntaxOf, textOf, tokenize } from '../../core/sql/tokenizer';
 import {
   DEFAULT_CONNECT_TIMEOUT_SECONDS,
   type ResolvedConnectionConfig,
@@ -71,16 +72,36 @@ function databaseParam(database: string | undefined): Record<string, string> {
   return database === undefined || database === '' ? {} : { database };
 }
 
-/** The database `USE x` switches to, unquoted. */
+/**
+ * The database `USE x` (or `USE DATABASE x`) switches to, unquoted. Read from tokens: a
+ * statement keeps the comments around it, and a `USE` missed because of one would leave
+ * every later statement running in the old database.
+ */
 export function usedDatabase(sql: string): string | undefined {
-  const match = /^\s*USE\s+(`(?:[^`\\]|\\.)*`|"(?:[^"\\]|\\.)*"|[A-Za-z_][\w$]*)\s*;?\s*$/iu.exec(
-    sql,
+  const [use, ...rest] = tokenize(sql, syntaxOf('clickhouse')).filter(
+    (token) => !isTrivia(token) && textOf(sql, token) !== ';',
   );
-  const name = match?.[1];
-  if (name === undefined) {
+  if (use?.kind !== 'word' || textOf(sql, use).toUpperCase() !== 'USE') {
     return undefined;
   }
-  return /^[`"]/u.test(name) ? name.slice(1, -1).replace(/\\(.)/gu, '$1') : name;
+  const [first] = rest;
+  const spelledOut =
+    rest.length === 2 && first?.kind === 'word' && textOf(sql, first).toUpperCase() === 'DATABASE';
+  const name = spelledOut ? rest[1] : first;
+  if (name === undefined || rest.length !== (spelledOut ? 2 : 1) || name.unterminated === true) {
+    return undefined;
+  }
+  const written = textOf(sql, name);
+  if (name.kind === 'word') {
+    return written;
+  }
+  if (name.kind !== 'quoted-identifier') {
+    return undefined;
+  }
+  // Inside quotes a backslash hides the next character, and a doubled quote is one.
+  return written
+    .slice(1, -1)
+    .replace(/\\(.)|([`"])\2/gsu, (_all, hidden?: string, quote?: string) => hidden ?? quote ?? '');
 }
 
 export function returnsRows(sql: string): boolean {

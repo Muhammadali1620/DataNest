@@ -77,6 +77,10 @@ async function setup(
   options: {
     stopped?: boolean;
     failProcesses?: string;
+    /** Runs before the processes are answered. */
+    processes?: () => Promise<void>;
+    /** Answers for the settings instead of the usual rows. */
+    settings?: (scope: MonitorScope) => Promise<{ rows: { name: string; value: string }[] }>;
     /** The status rows of reading number `call` (1, 2, …), for the charts. */
     statusRows?: (call: number) => MonitorStatusRow[];
   } = {},
@@ -93,8 +97,9 @@ async function setup(
     transport: transports.webview,
   });
   const calls: Setup['calls'] = { processes: 0, status: 0, settings: [], stop: [] };
-  host.handle('processes', () => {
+  host.handle('processes', async () => {
     calls.processes += 1;
+    await options.processes?.();
     if (options.failProcesses !== undefined) {
       throw new Error(options.failProcesses);
     }
@@ -119,8 +124,11 @@ async function setup(
       at: call * 3000,
     };
   });
-  host.handle('settings', ({ scope }) => {
+  host.handle('settings', async ({ scope }) => {
     calls.settings.push(scope);
+    if (options.settings !== undefined) {
+      return await options.settings(scope);
+    }
     return {
       rows:
         scope === 'session'
@@ -289,6 +297,99 @@ describe('server monitor page', () => {
     await fireEvent.click(screen.getByRole('tab', { name: 'Status' }));
     await fireEvent.click(screen.getByRole('tab', { name: 'Variables' }));
     expect(calls.settings).toHaveLength(2);
+  });
+
+  describe('switching the scope of the settings while they are read (V18)', () => {
+    interface Answer {
+      rows: { name: string; value: string }[];
+    }
+
+    /** A monitor whose settings are answered one by one, by the test. */
+    async function slow() {
+      const waiting: { scope: MonitorScope; answer: (rows: Answer | Error) => void }[] = [];
+      const opened = await setup(STATE, {
+        settings: async (scope) =>
+          await new Promise((resolve, reject) => {
+            waiting.push({
+              scope,
+              answer: (rows) => {
+                if (rows instanceof Error) {
+                  reject(rows);
+                } else {
+                  resolve(rows);
+                }
+              },
+            });
+          }),
+      });
+      await fireEvent.click(screen.getByRole('tab', { name: 'Variables' }));
+      await flush();
+      return { ...opened, waiting };
+    }
+    const only = (name: string): Answer => ({ rows: [{ name, value: '1' }] });
+    const table = () => screen.getByTestId('settings').textContent;
+
+    it('reads the scope chosen last and drops the answer about the other one', async () => {
+      const { waiting } = await slow();
+      await fireEvent.click(screen.getByLabelText('Global'));
+      await flush();
+      expect(waiting.map((one) => one.scope)).toEqual(['session', 'server']);
+      waiting[1]?.answer(only('of_global'));
+      await waitFor(() => {
+        expect(table()).toContain('of_global');
+      });
+      waiting[0]?.answer(only('of_session'));
+      await flush();
+      expect(table()).toContain('of_global');
+      expect(table()).not.toContain('of_session');
+    });
+
+    it('does not ask twice for the scope it is reading', async () => {
+      const { waiting } = await slow();
+      await fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+      await flush();
+      expect(waiting).toHaveLength(1);
+    });
+
+    it('does not leave the rows of one scope under the other when it cannot be read', async () => {
+      const { waiting } = await slow();
+      waiting[0]?.answer(only('of_session'));
+      await waitFor(() => {
+        expect(table()).toContain('of_session');
+      });
+      await fireEvent.click(screen.getByLabelText('Global'));
+      await flush();
+      waiting[1]?.answer(new Error('no access'));
+      expect((await screen.findByRole('alert')).textContent).toContain('no access');
+      expect(table()).not.toContain('of_session');
+      // Coming back to the tab tries again.
+      await fireEvent.click(screen.getByRole('tab', { name: 'Status' }));
+      await fireEvent.click(screen.getByRole('tab', { name: 'Variables' }));
+      await flush();
+      expect(waiting).toHaveLength(3);
+    });
+  });
+
+  it('says that the server is silent, and tries again on the next turn (V18)', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    let asked = 0;
+    const { calls } = await setup(STATE, {
+      processes: async () => {
+        asked += 1;
+        // The first two reads get no answer.
+        if (asked <= 2) {
+          await new Promise(() => undefined);
+        }
+      },
+    });
+    await vi.advanceTimersByTimeAsync(29_000);
+    expect(calls.processes).toBe(1);
+    expect(screen.queryByRole('alert')).toBeNull();
+    await vi.advanceTimersByTimeAsync(1500);
+    expect(screen.getByRole('alert').textContent).toContain('has not answered for 30 s');
+    await vi.advanceTimersByTimeAsync(40_000);
+    expect(calls.processes).toBeGreaterThan(2);
+    expect(screen.queryByRole('alert')).toBeNull();
   });
 
   it('shows the status with groups and changes per second', async () => {

@@ -1023,3 +1023,72 @@ describe('RabbitMQ page: the look (V13.37)', () => {
     ).not.toBeNull();
   });
 });
+
+describe('RabbitMQ page: which message is open (V18)', () => {
+  const payload = () =>
+    within(screen.getByTestId('detail')).getByLabelText<HTMLTextAreaElement>('Payload');
+
+  async function openFirst() {
+    const opened = await open(state({ peeked: true, messages: [message(1), message(2)] }));
+    const rows = within(screen.getByTestId('messages')).getAllByRole('row').slice(1);
+    await fireEvent.click(must(rows[0]));
+    await screen.findByTestId('detail');
+    expect(payload().value).toBe('body-1');
+    return opened;
+  }
+
+  it('shows the payload of the message that is in the place now, with its properties', async () => {
+    const opened = await openFirst();
+    const taken = message(3, { properties: '{ "id": 3 }' });
+    opened.host.emit('state', state({ peeked: true, messages: [taken] }));
+    await waitFor(() => {
+      expect(screen.getByTestId('properties').textContent).toContain('"id": 3');
+    });
+    expect(payload().value).toBe('body-3');
+  });
+
+  it('leaves the open message alone while the numbers of the queue change', async () => {
+    const opened = await openFirst();
+    const editor = within(screen.getByTestId('detail'));
+    await fireEvent.click(editor.getByRole('button', { name: 'Hex' }));
+    const hex = payload().value;
+    opened.host.emit('state', state({ peeked: true, ready: 77, messages: [message(1)] }));
+    await waitFor(() => {
+      expect(screen.getByTestId('counts').textContent).toContain('77');
+    });
+    expect(payload().value).toBe(hex);
+  });
+
+  it('closes when there is no such message any more', async () => {
+    const opened = await openFirst();
+    opened.host.emit('state', state({ peeked: true, messages: [] }));
+    await waitFor(() => {
+      expect(screen.queryByTestId('detail')).toBeNull();
+    });
+  });
+});
+
+describe('RabbitMQ page: hex that does not parse (V18)', () => {
+  it('cannot be published, not even as the last payload that parsed', async () => {
+    const opened = await open(state());
+    const toggle = screen.getByRole('button', { name: 'Publish a message' });
+    await fireEvent.click(toggle);
+    const form = () => within(screen.getByTestId('publish'));
+    const publish = () => form().getByRole<HTMLButtonElement>('button', { name: 'Publish' });
+    const box = () => form().getByLabelText<HTMLTextAreaElement>('Payload');
+    await fireEvent.click(form().getByRole('button', { name: 'Hex' }));
+    await fireEvent.input(box(), { target: { value: '48 65' } });
+    await fireEvent.input(box(), { target: { value: '48 65 6' } });
+    expect(publish().disabled).toBe(true);
+    await fireEvent.click(publish());
+    expect(sent(opened, 'publish')).toEqual([]);
+    // Closed and opened again, the box holds the last payload that parsed.
+    await fireEvent.click(toggle);
+    await fireEvent.click(toggle);
+    expect(box().value).toBe('He');
+    expect(publish().disabled).toBe(false);
+    await fireEvent.click(publish());
+    await flush();
+    expect(sent(opened, 'publish')).toMatchObject([{ payload: { text: 'He' } }]);
+  });
+});

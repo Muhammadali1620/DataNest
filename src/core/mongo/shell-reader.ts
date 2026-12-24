@@ -511,7 +511,14 @@ function int64Text(value: MongoValue, fail: Fail): string {
 /** Decimal128 text: digits, an optional point and exponent, or the special values. */
 const DECIMAL = /^[+-]?(\d+(\.\d*)?|\.\d+)([eE][+-]?\d+)?$|^[+-]?(Infinity|Inf|NaN)$/i;
 
-function dateFrom(args: readonly MongoValue[], fail: Fail): MongoValue {
+/** A time of day at the end of a date, with no zone after it. */
+const TIME_WITHOUT_ZONE = /[T ]\d{2}(:?\d{2}){0,2}([.,]\d+)?$/iu;
+
+/**
+ * `ISODate(…)` and `new Date(…)`. A time without a zone is where they differ: the shell
+ * takes it as UTC in `ISODate`, and as JavaScript does, as local time, in `new Date`.
+ */
+function dateFrom(args: readonly MongoValue[], fail: Fail, utc: boolean): MongoValue {
   arity(args, 0, 1, fail);
   const [arg] = args;
   if (arg === undefined) {
@@ -522,7 +529,7 @@ function dateFrom(args: readonly MongoValue[], fail: Fail): MongoValue {
     // A date alone is midnight UTC, as the shell takes it.
     const ms = /^\d{4}-\d{2}-\d{2}$/.test(text)
       ? Date.parse(`${text}T00:00:00Z`)
-      : Date.parse(text);
+      : Date.parse(utc && TIME_WITHOUT_ZONE.test(text) ? `${text}Z` : text);
     if (Number.isNaN(ms) || !/^[+-]?\d{4,6}-\d{2}-\d{2}/.test(text)) {
       fail(msg('expects an ISO date, e.g. "2026-10-29T12:00:00Z"'));
     }
@@ -550,8 +557,8 @@ const CONSTRUCTORS: ReadonlyMap<string, Constructor> = new Map<string, Construct
       return { type: 'objectId', value: hex.toLowerCase() };
     },
   ],
-  ['ISODate', dateFrom],
-  ['Date', dateFrom],
+  ['ISODate', (args, fail) => dateFrom(args, fail, true)],
+  ['Date', (args, fail) => dateFrom(args, fail, false)],
   [
     'NumberLong',
     (args, fail) => {

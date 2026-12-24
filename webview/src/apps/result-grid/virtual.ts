@@ -129,6 +129,43 @@ export function columnGeometry(
   };
 }
 
+export interface GridPoint {
+  /** Distance from the left edge of the first column on screen, the row numbers left out. */
+  readonly x: number;
+  /** Distance from the bottom of the header. */
+  readonly y: number;
+}
+
+/**
+ * The cell under a point of the grid, for a drag that has left it: a point outside means
+ * the nearest cell. Pinned columns (the first `pinned`) stay put while the rest scrolls.
+ */
+export function cellAtPoint(
+  point: GridPoint,
+  scroll: { readonly top: number; readonly left: number },
+  rowHeight: number,
+  rowCount: number,
+  layout: ColumnLayout,
+  pinned = 0,
+  gap?: RowGap,
+): { row: number; column: number } {
+  const row = indexAt(point.y + scroll.top, Math.max(1, rowHeight), gap);
+  const pinnedWidth = layout.offsets[pinned] ?? 0;
+  const x = Math.max(0, point.x) + (point.x < pinnedWidth ? 0 : scroll.left);
+  const count = layout.offsets.length - 1;
+  let column = 0;
+  while (column < count - 1 && (layout.offsets[column + 1] ?? 0) <= x) {
+    column++;
+  }
+  return { row: Math.max(0, Math.min(row, rowCount - 1)), column };
+}
+
+/** Pixels one step of a drag past the edge scrolls: faster the further out, never a leap. */
+export function edgeScroll(position: number, start: number, end: number): number {
+  const beyond = position < start ? position - start : position > end ? position - end : 0;
+  return Math.sign(beyond) * Math.min(60, Math.ceil(Math.abs(beyond) / 3));
+}
+
 /** Indexes from `first` to `last` inclusive; empty when `last` is before `first`. */
 export function rangeOf(first: number, last: number): number[] {
   if (last < first) {

@@ -1,4 +1,5 @@
 import type { CellValue } from '../../shared/cell-value';
+import { safeIntOrTag } from '../common/values';
 
 /**
  * The type name DataNest shows for a Flux column: `dateTime:RFC3339` is a `dateTime`, the
@@ -64,7 +65,8 @@ const TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?Z$/u;
 
 /**
  * One cell of an InfluxQL answer (already JSON): the `time` column is a time in RFC 3339,
- * objects (they do not occur, but a future server may send some) become JSON text.
+ * whole numbers past 2^53 (a `bigint`) keep every digit, objects (they do not occur, but a
+ * future server may send some) become JSON text.
  */
 export function influxqlCell(value: unknown, column: string): CellValue {
   if (value === null || value === undefined) {
@@ -76,7 +78,15 @@ export function influxqlCell(value: unknown, column: string): CellValue {
   if (typeof value === 'number' || typeof value === 'boolean') {
     return value;
   }
-  return { kind: 'json', text: JSON.stringify(value) };
+  if (typeof value === 'bigint') {
+    return safeIntOrTag(value.toString());
+  }
+  return {
+    kind: 'json',
+    text: JSON.stringify(value, (_key, inner: unknown) =>
+      typeof inner === 'bigint' ? inner.toString() : inner,
+    ),
+  };
 }
 
 /** The type InfluxQL values show: JSON has no more than this to say. */
@@ -86,6 +96,9 @@ export function influxqlTypeName(column: string, sample: unknown): string | unde
   }
   if (typeof sample === 'number') {
     return Number.isInteger(sample) ? 'integer' : 'float';
+  }
+  if (typeof sample === 'bigint') {
+    return 'integer';
   }
   if (typeof sample === 'string') {
     return 'string';

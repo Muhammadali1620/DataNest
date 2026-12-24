@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { readMssqlDefinition } from '../../../../src/drivers/mssql/definitions';
 import {
   readMssqlRowsPlan,
+  readMssqlIdentityPositions,
   readMssqlSequencePositions,
   readMssqlTableDump,
   readMssqlTypeDumps,
@@ -271,6 +272,47 @@ describe('readMssqlSequencePositions (V17.4)', () => {
     );
     expect(asked.join()).not.toContain('last_used_value');
     expect(await readMssqlSequencePositions(() => Promise.reject(new Error('asked')), [])).toEqual(
+      [],
+    );
+  });
+});
+
+describe('readMssqlIdentityPositions (V18.5)', () => {
+  const at = async (row: unknown[] | undefined): Promise<string[]> =>
+    await readMssqlIdentityPositions(
+      catalog({ 'FROM sys.identity_columns i': row === undefined ? [] : [row] }).read,
+      [{ schema: 'app', name: "o'r" }],
+    );
+  const reseed = (number: string): string =>
+    `DBCC CHECKIDENT (N'[app].[o''r]', RESEED, ${number}) WITH NO_INFOMSGS`;
+
+  it('goes on after the last number, whether the new table got rows or not', async () => {
+    const [statement] = await at(['41', '1', 'int', 10]);
+    expect(statement).toBe(
+      `IF EXISTS (SELECT 1 FROM sys.identity_columns WHERE object_id = OBJECT_ID(N'[app].[o''r]') AND last_value IS NULL)
+  ${reseed('42')}
+ELSE
+  ${reseed('41')}`,
+    );
+  });
+
+  it('keeps the step, counting down, and numbers past 2^53', async () => {
+    expect((await at(['-10', '-5', 'int', 10]))[0]).toContain(reseed('-15'));
+    expect((await at(['9223372036854775000', '7', 'bigint', 19]))[0]).toContain(
+      reseed('9223372036854775007'),
+    );
+  });
+
+  it('names no number the type cannot hold', async () => {
+    expect(await at(['255', '1', 'tinyint', 3])).toEqual([reseed('255')]);
+    expect(await at(['99', '1', 'decimal', 2])).toEqual([reseed('99')]);
+    expect((await at(['98', '1', 'numeric', 2]))[0]).toContain(reseed('99'));
+  });
+
+  it('leaves a table that never had a row, or has no identity, alone', async () => {
+    expect(await at([null, '1', 'int', 10])).toEqual([]);
+    expect(await at(undefined)).toEqual([]);
+    expect(await readMssqlIdentityPositions(() => Promise.reject(new Error('asked')), [])).toEqual(
       [],
     );
   });

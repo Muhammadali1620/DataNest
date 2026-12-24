@@ -4,7 +4,7 @@
 import * as vscode from 'vscode';
 import type { Logger } from '../../core/logging/logger';
 import type { ConnectionManager } from '../../services/connection-manager';
-import { policyOf } from '../../services/write-policy';
+import { livePolicy } from '../../services/write-policy';
 import type { ConnectionStore } from '../../services/connection-store';
 import { describeTarget } from '../../shared/connection';
 import { COMMAND_IDS } from '../command-ids';
@@ -131,19 +131,23 @@ function openCollection(deps: MongoCommandDeps, node: MongoCollectionNode): void
   if (config === undefined) {
     return;
   }
+  const policy = livePolicy(() => deps.store.get(node.connectionId));
   MongoDocumentsPanel.show({
     extensionUri: deps.extensionUri,
     logger: deps.logger,
     connectionId: node.connectionId,
     database: node.database,
     collection: node.collection,
-    policy: policyOf(config),
+    policy,
+    onSettingsChange: (listener) => deps.store.onDidChange(listener),
     model: new MongoDocumentsModel({
       connectionName: config.name,
       database: node.database,
       collection: node.collection,
       collectionType: node.collectionType,
-      readOnly: config.readOnly === true,
+      get readOnly() {
+        return policy.readOnly;
+      },
       session: async () => await mongoTreeSession(deps.manager, node.connectionId),
       // A connection's own timeout (V4.9) wins over the setting.
       maxTimeMS: () => {

@@ -64,7 +64,8 @@ export function isStructuredValue(value: CellValue): boolean {
 
 /**
  * The value as a JSON-ready value: numbers stay numbers, exact-text kinds stay
- * strings so no precision is lost, and JSON columns are embedded as real JSON.
+ * strings so no precision is lost, and JSON columns are embedded as real JSON whose
+ * numbers keep their digits. Made for `JSON.stringify`, not for reading values back.
  */
 export function cellJson(value: CellValue): unknown {
   if (typeof value === 'number') {
@@ -96,9 +97,20 @@ export function cellJson(value: CellValue): unknown {
 
 function parseJsonOrText(text: string): unknown {
   try {
-    return JSON.parse(text);
+    return JSON.parse(text, keepDigits);
   } catch (_error) {
     // A column that claims to be JSON but is not stays text rather than failing.
     return text;
   }
+}
+
+/**
+ * A number a double would write differently (a 20-digit id, 0.10) goes on as the digits
+ * the server sent: `JSON.stringify` writes them out unchanged.
+ */
+function keepDigits(_key: string, value: unknown, context?: { source?: string }): unknown {
+  const source = context?.source;
+  return typeof value === 'number' && source !== undefined && String(value) !== source
+    ? (JSON as unknown as { rawJSON(text: string): unknown }).rawJSON(source)
+    : value;
 }

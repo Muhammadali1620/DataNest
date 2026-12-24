@@ -6,6 +6,7 @@ import {
   MAX_HISTORY_SQL_LENGTH,
   mentionsTable,
   QueryHistory,
+  redactError,
 } from '../../../src/services/history';
 import { FakeMemento, RecordingLogger } from '../../helpers/fakes';
 
@@ -412,5 +413,76 @@ describe('mentionsTable', () => {
       'SELECT * FROM orders',
     ]);
     expect(history.list({ table: 'orders', text: 'delete' })).toHaveLength(1);
+  });
+});
+
+describe('the error of a statement with a password in it (V17.4)', () => {
+  const SQL = "CREATE USR 'app' IDENTIFIED BY 'hunter2'";
+  const redacted = "CREATE USR 'app' IDENTIFIED BY '***'";
+
+  it('is kept without the password a server quotes back', () => {
+    const state = new FakeMemento();
+    const history = new QueryHistory({
+      state,
+      logger: new RecordingLogger(),
+      limit: () => 10,
+      nameOf: () => 'Local',
+    });
+    history.record({
+      sql: SQL,
+      connectionId: 'c1',
+      durationMs: 1,
+      error: `You have an error near 'USR 'app' IDENTIFIED BY 'hunter2'' at line 1`,
+    });
+    expect(JSON.stringify(state.get(HISTORY_STATE_KEY))).not.toContain('hunter2');
+    expect(history.list()[0]?.error).toContain("near 'USR 'app' IDENTIFIED BY '***''");
+  });
+
+  it('is masked when the server cut its quote inside the password', () => {
+    expect(redactError("near 'X IDENTIFIED BY 'hunt' at line 1", SQL, redacted)).not.toContain(
+      'hunt',
+    );
+    expect(redactError("near 'BY 'hunt' at line 1", SQL, redacted)).toBe(
+      "near 'BY '***' at line 1",
+    );
+  });
+
+  it('is masked where the password stands without quotes', () => {
+    expect(redactError('weak password: hunter2 is in a dictionary', SQL, redacted)).toBe(
+      'weak password: *** is in a dictionary',
+    );
+  });
+
+  it('keeps short words that only look like a short password', () => {
+    const short = "ALTER USER a IDENTIFIED BY 'at'";
+    expect(redactError("syntax error at 'at'", short, "ALTER USER a IDENTIFIED BY '***'")).toBe(
+      "syntax error at '***'",
+    );
+  });
+
+  it('is left as it is for a statement without secrets', () => {
+    const error = "column 'nme' does not exist";
+    expect(
+      redactError(error, "SELECT nme FROM t WHERE a = 'nme'", "SELECT nme FROM t WHERE a = 'nme'"),
+    ).toBe(error);
+    expect(redactError('x', "SELECT ''", "SELECT '***'")).toBe('x');
+  });
+
+  it('is masked in what an earlier version saved', () => {
+    const state = new FakeMemento();
+    const logger = new RecordingLogger();
+    const options = { state, logger, limit: () => 10, nameOf: () => 'Local' };
+    new QueryHistory(options).record({
+      sql: 'SELECT 1',
+      connectionId: 'c1',
+      durationMs: 1,
+      error: 'x',
+    });
+    const saved = structuredClone(state.get(HISTORY_STATE_KEY)) as {
+      items: { error: string }[];
+    };
+    (saved.items[0] ?? { error: '' }).error = "near 'IDENTIFIED BY 'hunter2''";
+    void state.update(HISTORY_STATE_KEY, saved);
+    expect(new QueryHistory(options).list()[0]?.error).not.toContain('hunter2');
   });
 });

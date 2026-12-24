@@ -1035,9 +1035,9 @@ describe('the jump to a related row', () => {
     });
   });
 
-  it('still opens with Ctrl+click', async () => {
+  it('still opens with Alt+click', async () => {
     const { follows } = await open(LINKED);
-    await fireEvent.pointerDown(cell(0, 0), { button: 0, ctrlKey: true });
+    await fireEvent.pointerDown(cell(0, 0), { button: 0, altKey: true });
     await waitFor(() => {
       expect(follows).toHaveBeenCalledTimes(1);
     });
@@ -1200,7 +1200,7 @@ describe('more ways to look', () => {
     await fireEvent.click(screen.getByTestId('view-toggle'));
     const heads = screen.getAllByRole('columnheader').slice(1);
     const grab = headerButton(2);
-    expect(grab.getAttribute('draggable')).toBe('true');
+    expect(heads[2]?.getAttribute('draggable')).toBe('true');
     await fireEvent.dragStart(grab);
     await fireEvent.dragOver(heads[0] ?? grab);
     await fireEvent.drop(heads[0] ?? grab);
@@ -1218,8 +1218,7 @@ describe('more ways to look', () => {
     await fireEvent.click(screen.getByTestId('view-toggle'));
     await fireEvent.click(screen.getByRole('checkbox', { name: /Drag columns by the header/u }));
     await fireEvent.click(screen.getByRole('button', { name: 'Close' }));
-    const grab = headerButton(0);
-    expect(grab.getAttribute('draggable')).toBe('false');
+    expect(screen.getAllByRole('columnheader')[1]?.getAttribute('draggable')).toBe('false');
   });
 });
 

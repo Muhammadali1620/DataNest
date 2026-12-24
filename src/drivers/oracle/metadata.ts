@@ -24,6 +24,7 @@ import type { MetadataReader, TableDump, TableRowsPlan, TypeDump } from '../driv
 import { groupForeignKeys, groupIndexes, groupKeys } from '../common/keys';
 import { msg } from '../../core/user-message';
 import { oracleChecks } from './checks';
+import { identityStart } from './dump';
 import { quoteIdentifier, quoteTable } from './quote';
 
 /** Runs one dictionary query with `:name` binds and returns its rows. */
@@ -461,6 +462,38 @@ export class OracleMetadata implements MetadataReader {
       accept: modify('BY DEFAULT'),
       restore: modify(always ? 'ALWAYS' : 'BY DEFAULT ON NULL'),
     };
+  }
+
+  /**
+   * Puts the identity of every table where it stands, the step kept (V18.5): the highest
+   * number among the rows says nothing about rows deleted since. The catalog knows only the
+   * first number not handed to the server's cache, so up to a cache of numbers is skipped,
+   * as after a restart. Sequences of their own carry the number in their definition.
+   */
+  async sequencePositions(tables: readonly TableRef[]): Promise<string[]> {
+    const statements: string[] = [];
+    for (const written of tables) {
+      const table = await this.named(written);
+      const [row] = await this.read(
+        `SELECT i.column_name, TO_CHAR(s.last_number), TO_CHAR(s.min_value), TO_CHAR(s.max_value)
+         FROM all_tab_identity_cols i
+         JOIN all_sequences s ON s.sequence_owner = i.owner AND s.sequence_name = i.sequence_name
+         WHERE i.owner = ${OWNER} AND i.table_name = :name`,
+        { owner: owner(table), name: table.name },
+      );
+      if (row === undefined) {
+        continue;
+      }
+      const [next, min, max] = [row[1], row[2], row[3]].map((value) => BigInt(text(value)));
+      const left = next !== undefined && min !== undefined && max !== undefined;
+      statements.push(
+        left && next >= min && next <= max
+          ? identityStart(table, text(row[0]), next.toString())
+          : // All numbers are used up: the server refuses to start past the end.
+            identityStart(table, text(row[0]), 'LIMIT VALUE'),
+      );
+    }
+    return statements;
   }
 
   listTypeDumps(): Promise<TypeDump[]> {

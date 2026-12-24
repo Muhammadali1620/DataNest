@@ -37,7 +37,11 @@ export type SaveOutcome =
 export type PreviewOutcome = { readonly ok: true; readonly sql: string } | SaveFailure;
 
 /** The part of the connection manager the saver uses. */
-export type SaverConnections = Pick<ConnectionManager, 'acquire' | 'driverOf' | 'transactionState'>;
+export type SaverConnections = Pick<
+  ConnectionManager,
+  'acquire' | 'driverOf' | 'transactionState'
+> &
+  Partial<Pick<ConnectionManager, 'serverOf'>>;
 
 /**
  * How a save is fenced. On its own it is a transaction; inside a transaction the user
@@ -145,6 +149,19 @@ export class ResultSaver {
     } catch (error) {
       const dbError = toDbError(error);
       return failure(dbError.code, dbError.message);
+    }
+
+    if (
+      origin.server !== undefined &&
+      this.deps.manager.serverOf !== undefined &&
+      this.deps.manager.serverOf(origin.owner) !== origin.server
+    ) {
+      return failure(
+        'moved',
+        msg(
+          'The connection was edited and leads to another server than the one these rows were read from. Nothing was saved. Read the rows again.',
+        ),
+      );
     }
 
     const state = session.transactionState?.();

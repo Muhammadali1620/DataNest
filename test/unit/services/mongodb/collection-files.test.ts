@@ -10,9 +10,11 @@ import {
   exportCollection,
   importCollection,
   INSERT_BATCH,
+  INSERT_BATCH_BYTES,
   MAX_ARRAY_FILE_CHARS,
   MAX_REPORTED_PROBLEMS,
 } from '../../../../src/services/mongodb/collection-files';
+import { bsonSize } from '../../../../src/services/mongodb/bson-size';
 import { FakeMongoSession } from '../../../helpers/fake-mongo';
 
 function documents(count: number): MongoDocument[] {
@@ -301,5 +303,56 @@ describe('importCollection', () => {
       refused: 0,
     });
     expect(inserts(session)).toEqual([]);
+  });
+});
+
+describe('importing large documents', () => {
+  const MB = 1024 * 1024;
+  const lines = (...sizes: number[]) =>
+    sizes.map((size, index) => `{"_id":${index},"body":"${'x'.repeat(size)}"}\n`);
+  const sizesOf = (session: { inserted: MongoValue[][] }) =>
+    session.inserted.map((batch) => batch.length);
+
+  it('sends no more at once than one command of the server takes', async () => {
+    const session = recording();
+    const report = await importCollection({
+      session,
+      database: 'app',
+      collection: 'files',
+      chunks: chunks(...lines(5 * MB, 5 * MB, 5 * MB, 1 * MB, 1 * MB)),
+      mode: 'skip',
+    });
+    expect(report).toMatchObject({ inserted: 5, refused: 0, stopped: false });
+    expect(sizesOf(session)).toEqual([2, 3]);
+    for (const batch of session.inserted) {
+      const bytes = batch.reduce((sum, one) => sum + bsonSize(one as MongoDocument), 0);
+      expect(bytes).toBeLessThanOrEqual(INSERT_BATCH_BYTES);
+    }
+  });
+
+  it('sends a document larger than a batch alone', async () => {
+    const session = recording();
+    await importCollection({
+      session,
+      database: 'app',
+      collection: 'files',
+      chunks: chunks(...lines(10, 13 * MB, 10)),
+      mode: 'stop',
+    });
+    expect(sizesOf(session)).toEqual([1, 1, 1]);
+  });
+
+  it('does not add the next document after a refusal in stop mode', async () => {
+    const session = recording(() => [{ index: 1, message: 'duplicate key' }]);
+    const report = await importCollection({
+      session,
+      database: 'app',
+      collection: 'files',
+      chunks: chunks(...lines(5 * MB, 5 * MB, 5 * MB)),
+      mode: 'stop',
+    });
+    expect(sizesOf(session)).toEqual([2]);
+    expect(report).toMatchObject({ inserted: 1, refused: 1, stopped: true });
+    expect(report.problems).toEqual([{ line: 2, message: 'duplicate key' }]);
   });
 });

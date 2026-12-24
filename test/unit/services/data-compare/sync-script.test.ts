@@ -102,3 +102,73 @@ describe('syncScript', () => {
     expect(text).not.toContain('BEGIN');
   });
 });
+
+describe('values too large to be kept whole', () => {
+  const big = { kind: 'binary', size: 20 * 1024 * 1024, preview: '89504e47' } as const;
+  const files = (overrides: Partial<DataCompareResult>) =>
+    syncScript(
+      input({
+        columns: ['name', 'body'],
+        types: [
+          { kind: 'integer', bytes: 4, unsigned: false },
+          { kind: 'text' },
+          { kind: 'binary' },
+        ],
+        modes: ['plain', 'plain', 'plain'],
+        writable: new Set(['id', 'name', 'body']),
+        result: {
+          ...result,
+          onlySource: 0,
+          onlySourceRows: [],
+          differentRows: [],
+          onlyTargetRows: [],
+          ...overrides,
+        },
+      }),
+    );
+
+  it('leave their row out of the INSERT, with a comment that says why', () => {
+    const script = files({
+      onlySource: 2,
+      onlySourceRows: [
+        [1, 'big', big],
+        [2, 'small', null],
+      ],
+    });
+    expect(script).toContain('-- Row left out, "id" = 1: A binary value of 20971520 bytes');
+    expect(script).toContain(`VALUES\n(2, 'small', NULL);`);
+    expect(script).not.toContain('89504e47');
+  });
+
+  it('write no INSERT at all when every row was left out', () => {
+    const script = files({ onlySource: 1, onlySourceRows: [[1, 'big', big]] });
+    expect(script).not.toContain('INSERT');
+  });
+
+  it('leave their column out of the UPDATE, keeping the others', () => {
+    const script = files({
+      differentRows: [
+        { source: [1, 'new', big], target: [1, 'old', null] },
+        { source: [2, 'same', big], target: [2, 'same', null] },
+      ],
+    });
+    expect(script).toContain('-- Column body left as it is, "id" = 1:');
+    expect(script).toContain(`UPDATE "public"."items" SET "name" = 'new' WHERE "id" = 1;`);
+    expect(script).not.toMatch(/UPDATE .* WHERE "id" = 2/u);
+    expect(script).not.toContain('89504e47');
+  });
+
+  it('never pick a row by a cut key: the script is refused', () => {
+    expect(() => files({ onlyTargetRows: [[big, 'x', null]] })).toThrow(/larger than DataNest/u);
+  });
+
+  it('do not hide other failures', () => {
+    const broken = {
+      ...postgresDialect,
+      literal: () => {
+        throw new Error('a bug');
+      },
+    };
+    expect(() => syncScript(input({ dialect: broken }))).toThrow('a bug');
+  });
+});

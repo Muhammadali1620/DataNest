@@ -284,6 +284,34 @@ describe('table view filter and sort', () => {
       ).toEqual(['Ünï']);
     });
 
+    it('takes a WHERE typed carelessly (V18.1)', async () => {
+      const typed = async (where: string): Promise<string[]> => {
+        const { summary, names: found } = await names({ conditions: [], where });
+        expect(summary.error, where).toBeUndefined();
+        return found.sort();
+      };
+      expect(await typed('where NAME = alice;')).toEqual(['alice']);
+      expect(await typed('Name in ("bob", carol)')).toEqual(['bob', 'carol']);
+      expect(await typed('Age == 30 or AGE is null')).toEqual(['alice', 'bob']);
+      expect(await typed('age between 5 and 9 and name like "50%"')).toEqual(['50%_off']);
+      expect(await typed('`age` = 41')).toEqual(['carol']);
+      expect(await typed('born > 2026-12-01')).toEqual([]);
+    });
+
+    it('keeps the rows when the server refuses a WHERE, and says why (V18.1)', async () => {
+      const { summary } = await names({ conditions: [] });
+      const refused = await viewer.reload(summary.id, {
+        filter: { conditions: [], where: 'age > no_such_function(1)' },
+      });
+      expect(refused.applied).toBe(false);
+      expect(refused.error?.toLowerCase()).toContain('no_such_function');
+      expect(results.window(summary.id, 0, 100)?.rows).toHaveLength(6);
+      const next = await viewer.reload(summary.id, {
+        filter: { conditions: [], where: 'age = 41' },
+      });
+      expect(next).toEqual({ applied: true });
+    });
+
     it('combines conditions with a hand-written WHERE', async () => {
       const found = await names({
         conditions: [{ column: 'age', operator: 'notNull' }],
@@ -315,7 +343,7 @@ describe('table view filter and sort', () => {
       const bad = await names({ conditions: [], where: 'no_such_column = 1' });
       expect(bad.summary.error).toBeDefined();
       expect(bad.summary.filter?.where).toBe('no_such_column = 1');
-      expect(await viewer.reload(bad.summary.id, { filter: null })).toBe(true);
+      expect(await viewer.reload(bad.summary.id, { filter: null })).toEqual({ applied: true });
       const latest = results.forDocument(bad.summary.documentUri).at(-1);
       expect(latest?.error).toBeUndefined();
       expect(latest?.page?.totalRows).toBe(6);

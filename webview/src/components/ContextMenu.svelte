@@ -2,6 +2,7 @@
   import { onMount, tick } from 'svelte';
   import Icon from './Icon.svelte';
   import type { ContextEntry } from './menu';
+  import { topLayer } from '../lib/top-layer';
 
   interface Props {
     /** Where the pointer was, in window coordinates. */
@@ -174,6 +175,7 @@
 
 <div
   bind:this={menu}
+  use:topLayer
   id={menuId}
   class="menu fade-in"
   role="menu"

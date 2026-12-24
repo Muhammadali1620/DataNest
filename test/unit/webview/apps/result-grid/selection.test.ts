@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest';
+import { must } from '../../../../helpers/must';
+import { MAX_CELL_BLOCKS } from '../../../../../src/shared/cell-block';
 import {
+  blocksOf,
+  boxSize,
   extendTo,
   isFocused,
   isNavigationKey,
@@ -8,8 +12,13 @@ import {
   selectAll,
   selectCell,
   selectionBox,
+  type SelectionBox,
+  selectionInfo,
   selectionSize,
   type Selection,
+  separateBoxes,
+  togglePicked,
+  withoutBox,
 } from '../../../../../webview/src/apps/result-grid/selection';
 
 const bounds = { rowCount: 10, columnCount: 4 };
@@ -200,5 +209,97 @@ describe('isNavigationKey', () => {
     for (const key of ['a', 'Enter', 'Escape', 'Tab', 'F5', ' ']) {
       expect(isNavigationKey(key)).toBe(false);
     }
+  });
+});
+
+describe('several rectangles (V18.2)', () => {
+  const box = (top: number, left: number, bottom: number, right: number) => ({
+    top,
+    left,
+    bottom,
+    right,
+  });
+  const cells = (boxes: readonly SelectionBox[]): string[] =>
+    boxes
+      .flatMap((one) =>
+        Array.from({ length: one.bottom - one.top + 1 }, (_, row) =>
+          Array.from(
+            { length: one.right - one.left + 1 },
+            (_unused, column) => `${one.top + row}:${one.left + column}`,
+          ),
+        ).flat(),
+      )
+      .sort();
+
+  it('cuts a hole out of a rectangle', () => {
+    const left = withoutBox(box(0, 0, 2, 2), box(1, 1, 1, 1));
+    expect(left).toHaveLength(4);
+    expect(cells(left)).toEqual(['0:0', '0:1', '0:2', '1:0', '1:2', '2:0', '2:1', '2:2']);
+    expect(withoutBox(box(0, 0, 1, 1), box(5, 5, 6, 6))).toEqual([box(0, 0, 1, 1)]);
+    expect(withoutBox(box(1, 1, 1, 1), box(0, 0, 9, 9))).toEqual([]);
+  });
+
+  it('counts a cell of two rectangles once', () => {
+    const apart = separateBoxes([box(0, 0, 2, 2), box(1, 1, 3, 3)]);
+    expect(apart.reduce((sum, one) => sum + boxSize(one), 0)).toBe(14);
+    expect(new Set(cells(apart)).size).toBe(14);
+  });
+
+  it('adds a cell with Ctrl and takes it out again', () => {
+    const first = togglePicked(undefined, { row: 0, column: 0 }, bounds);
+    const both = togglePicked(first, { row: 4, column: 2 }, bounds);
+    expect(both?.active).toEqual(at(4, 2));
+    expect(both?.more).toEqual([box(0, 0, 0, 0)]);
+    const one = togglePicked(both, { row: 4, column: 2 }, bounds);
+    expect(one).toEqual({ active: at(0, 0), more: [] });
+    expect(togglePicked(one, { row: 0, column: 0 }, bounds)).toBeUndefined();
+  });
+
+  it('takes a cell out of the middle of a rectangle', () => {
+    const picked = {
+      active: { anchor: { row: 0, column: 0 }, focus: { row: 2, column: 0 } },
+      more: [],
+    };
+    const left = togglePicked(picked, { row: 1, column: 0 }, bounds);
+    expect(cells([...(left?.more ?? []), selectionBox(must(left).active)])).toEqual(['0:0', '2:0']);
+  });
+
+  it('has nothing to add in an empty grid', () => {
+    expect(togglePicked(undefined, { row: 0, column: 0 }, { rowCount: 0, columnCount: 2 })).toBe(
+      undefined,
+    );
+  });
+
+  it('stops at the most rectangles a request may carry', () => {
+    const more = Array.from({ length: MAX_CELL_BLOCKS - 1 }, (_, row) =>
+      box(row * 2, 0, row * 2, 0),
+    );
+    const many = { rowCount: 10_000, columnCount: 4 };
+    const full = { active: at(9000, 0), more };
+    expect(togglePicked(full, { row: 9500, column: 1 }, many)).toBe(full);
+    expect(togglePicked(full, { row: 9000, column: 0 }, many)?.more).toHaveLength(more.length - 1);
+  });
+
+  it('describes one rectangle plainly, and several with a frame around them', () => {
+    // Column 2 of the result is drawn first.
+    const order = [2, 0, 1, 3];
+    const orig = (position: number): number => order[position] ?? position;
+    const single = {
+      active: { anchor: { row: 3, column: 1 }, focus: { row: 1, column: 0 } },
+      more: [],
+    };
+    expect(selectionInfo(single, orig)).toEqual({ top: 1, bottom: 3, columns: [2, 0] });
+    const info = selectionInfo({ active: at(5, 3), more: [box(1, 0, 1, 0)] }, orig);
+    expect(info).toEqual({
+      top: 1,
+      bottom: 5,
+      columns: [2, 3],
+      blocks: [
+        { top: 1, bottom: 1, columns: [2] },
+        { top: 5, bottom: 5, columns: [3] },
+      ],
+    });
+    expect(blocksOf(info)).toHaveLength(2);
+    expect(blocksOf(selectionInfo(single, orig))).toEqual([{ top: 1, bottom: 3, columns: [2, 0] }]);
   });
 });

@@ -5,6 +5,7 @@
 import type { CellValue } from '../../shared/cell-value';
 import { binaryValue, safeIntOrTag } from '../common/values';
 import { OracleDateText } from './exact-dates';
+import { OracleJsonText } from './exact-json';
 
 /** The slice of node-oracledb's column metadata the driver reads. */
 export interface OracleColumnLike {
@@ -37,6 +38,9 @@ export function toCellValue(value: unknown, column: OracleColumnLike): CellValue
   if (value instanceof OracleDateText) {
     // DATE has whole seconds; a TIMESTAMP says its fraction digits in `precision`.
     return { kind: 'datetime', text: value.format(type === 'DATE' ? 0 : (column.precision ?? 6)) };
+  }
+  if (value instanceof OracleJsonText) {
+    return { kind: 'json', text: value.text };
   }
   if (typeof value === 'string') {
     if (type === 'NUMBER' || type === 'FLOAT') {

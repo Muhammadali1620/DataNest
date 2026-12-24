@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { MAX_FILL_CELLS } from '../../../src/shared/cell-fill';
 import type { EditableResult } from '../../../src/core/model/editability';
 import { ResultEditor, sameValue } from '../../../src/services/result-editor';
 import { type NewResult, ResultStore } from '../../../src/services/result-store';
@@ -367,11 +368,10 @@ describe('ResultEditor.fillCells (V12.6)', () => {
 
   it('puts one value into every selected cell', () => {
     const { store, id, editor } = setup({ rows: rows() });
-    const done = editor.fillCells(
-      id,
-      { top: 0, bottom: 2, columns: [1] },
-      { kind: 'value', input: { kind: 'text', text: 'x' } },
-    );
+    const done = editor.fillCells(id, [{ top: 0, bottom: 2, columns: [1] }], {
+      kind: 'value',
+      input: { kind: 'text', text: 'x' },
+    });
     expect(done).toEqual({ ok: true, changed: 3, skipped: 0 });
     expect(shown(store, id, 1)).toEqual(['x', 'x', 'x', 'n4']);
     expect(store.get(id)?.changedCells).toBe(3);
@@ -380,19 +380,17 @@ describe('ResultEditor.fillCells (V12.6)', () => {
   it('sets NULL and the default across a block', () => {
     const { store, id, editor } = setup({ rows: rows() });
     expect(
-      editor.fillCells(
-        id,
-        { top: 1, bottom: 2, columns: [1, 2] },
-        { kind: 'value', input: { kind: 'null' } },
-      ),
+      editor.fillCells(id, [{ top: 1, bottom: 2, columns: [1, 2] }], {
+        kind: 'value',
+        input: { kind: 'null' },
+      }),
     ).toEqual({ ok: true, changed: 4, skipped: 0 });
     expect(shown(store, id, 2)).toEqual([10, null, null, 40]);
     expect(
-      editor.fillCells(
-        id,
-        { top: 0, bottom: 0, columns: [1] },
-        { kind: 'value', input: { kind: 'default' } },
-      ),
+      editor.fillCells(id, [{ top: 0, bottom: 0, columns: [1] }], {
+        kind: 'value',
+        input: { kind: 'default' },
+      }),
     ).toEqual({ ok: true, changed: 1, skipped: 0 });
     expect(store.changeAt(id, 0, 1)).toEqual({ kind: 'default' });
   });
@@ -400,11 +398,10 @@ describe('ResultEditor.fillCells (V12.6)', () => {
   it('skips the cells a column refuses and says why', () => {
     const { store, id, editor } = setup({ rows: rows() });
     // id is NOT NULL, name takes NULL; photo is binary and total is computed.
-    const done = editor.fillCells(
-      id,
-      { top: 0, bottom: 1, columns: [0, 1, 4, 5] },
-      { kind: 'value', input: { kind: 'null' } },
-    );
+    const done = editor.fillCells(id, [{ top: 0, bottom: 1, columns: [0, 1, 4, 5] }], {
+      kind: 'value',
+      input: { kind: 'null' },
+    });
     expect(done).toEqual({ ok: true, changed: 2, skipped: 6, error: 'not-null' });
     expect(shown(store, id, 1)).toEqual([null, null, 'n3', 'n4']);
     expect(shown(store, id, 0)).toEqual([1, 2, 3, 4]);
@@ -413,18 +410,16 @@ describe('ResultEditor.fillCells (V12.6)', () => {
   it('fails when no cell took the input, with the first reason', () => {
     const { store, id, editor } = setup({ rows: rows() });
     expect(
-      editor.fillCells(
-        id,
-        { top: 0, bottom: 1, columns: [2] },
-        { kind: 'value', input: { kind: 'text', text: 'abc' } },
-      ),
+      editor.fillCells(id, [{ top: 0, bottom: 1, columns: [2] }], {
+        kind: 'value',
+        input: { kind: 'text', text: 'abc' },
+      }),
     ).toEqual({ ok: false, error: 'invalid-integer' });
     expect(
-      editor.fillCells(
-        id,
-        { top: 0, bottom: 1, columns: [5] },
-        { kind: 'value', input: { kind: 'text', text: '1' } },
-      ),
+      editor.fillCells(id, [{ top: 0, bottom: 1, columns: [5] }], {
+        kind: 'value',
+        input: { kind: 'text', text: '1' },
+      }),
     ).toEqual({ ok: false, error: 'read-only-column' });
     expect(store.get(id)?.changedCells).toBe(0);
   });
@@ -432,17 +427,16 @@ describe('ResultEditor.fillCells (V12.6)', () => {
   it('counts a cell that already holds the value as done, not skipped', () => {
     const { id, editor } = setup({ rows: rows() });
     expect(
-      editor.fillCells(
-        id,
-        { top: 0, bottom: 0, columns: [1] },
-        { kind: 'value', input: { kind: 'text', text: 'n1' } },
-      ),
+      editor.fillCells(id, [{ top: 0, bottom: 0, columns: [1] }], {
+        kind: 'value',
+        input: { kind: 'text', text: 'n1' },
+      }),
     ).toEqual({ ok: true, changed: 1, skipped: 0 });
   });
 
   it('copies the top cell down, column by column', () => {
     const { store, id, editor } = setup({ rows: rows() });
-    const done = editor.fillCells(id, { top: 1, bottom: 3, columns: [1, 2] }, { kind: 'down' });
+    const done = editor.fillCells(id, [{ top: 1, bottom: 3, columns: [1, 2] }], { kind: 'down' });
     expect(done).toEqual({ ok: true, changed: 4, skipped: 0 });
     expect(shown(store, id, 1)).toEqual(['n1', 'n2', 'n2', 'n2']);
     expect(shown(store, id, 2)).toEqual([10, 20, 20, 20]);
@@ -452,14 +446,14 @@ describe('ResultEditor.fillCells (V12.6)', () => {
     const { store, id, editor } = setup({ rows: rows() });
     editor.editCell(id, 0, 1, { kind: 'null' });
     editor.editCell(id, 0, 2, { kind: 'text', text: '99' });
-    editor.fillCells(id, { top: 0, bottom: 2, columns: [1, 2] }, { kind: 'down' });
+    editor.fillCells(id, [{ top: 0, bottom: 2, columns: [1, 2] }], { kind: 'down' });
     expect(shown(store, id, 1)).toEqual([null, null, null, 'n4']);
     expect(shown(store, id, 2)).toEqual([99, 99, 99, 40]);
   });
 
   it('copying down one row changes nothing', () => {
     const { store, id, editor } = setup({ rows: rows() });
-    expect(editor.fillCells(id, { top: 2, bottom: 2, columns: [1] }, { kind: 'down' })).toEqual({
+    expect(editor.fillCells(id, [{ top: 2, bottom: 2, columns: [1] }], { kind: 'down' })).toEqual({
       ok: true,
       changed: 0,
       skipped: 0,
@@ -469,11 +463,11 @@ describe('ResultEditor.fillCells (V12.6)', () => {
 
   it('fills a number series, the same in every column', () => {
     const { store, id, editor } = setup({ rows: rows() });
-    const done = editor.fillCells(
-      id,
-      { top: 0, bottom: 3, columns: [0, 2] },
-      { kind: 'series', start: '100', step: '5' },
-    );
+    const done = editor.fillCells(id, [{ top: 0, bottom: 3, columns: [0, 2] }], {
+      kind: 'series',
+      start: '100',
+      step: '5',
+    });
     expect(done).toEqual({ ok: true, changed: 8, skipped: 0 });
     expect(shown(store, id, 0)).toEqual([100, 105, 110, 115]);
     expect(shown(store, id, 2)).toEqual([100, 105, 110, 115]);
@@ -481,11 +475,13 @@ describe('ResultEditor.fillCells (V12.6)', () => {
 
   it('fills a text series from a template', () => {
     const { store, id, editor } = setup({ rows: rows() });
-    editor.fillCells(
-      id,
-      { top: 1, bottom: 3, columns: [1] },
-      { kind: 'series', start: '1', step: '1', template: 'user{n}', pad: 2 },
-    );
+    editor.fillCells(id, [{ top: 1, bottom: 3, columns: [1] }], {
+      kind: 'series',
+      start: '1',
+      step: '1',
+      template: 'user{n}',
+      pad: 2,
+    });
     expect(shown(store, id, 1)).toEqual(['n1', 'user01', 'user02', 'user03']);
   });
 
@@ -507,11 +503,12 @@ describe('ResultEditor.fillCells (V12.6)', () => {
         ],
       },
     });
-    const done = editor.fillCells(
-      id,
-      { top: 0, bottom: 2, columns: [2] },
-      { kind: 'dates', start: '2024-01-31', step: 1, unit: 'month' },
-    );
+    const done = editor.fillCells(id, [{ top: 0, bottom: 2, columns: [2] }], {
+      kind: 'dates',
+      start: '2024-01-31',
+      step: 1,
+      unit: 'month',
+    });
     expect(done).toEqual({ ok: true, changed: 3, skipped: 0 });
     expect(shown(store, id, 2)).toEqual([
       { kind: 'datetime', text: '2024-01-31' },
@@ -523,28 +520,30 @@ describe('ResultEditor.fillCells (V12.6)', () => {
   it('lets the column judge each text of a series', () => {
     const { id, editor } = setup({ rows: rows() });
     expect(
-      editor.fillCells(
-        id,
-        { top: 0, bottom: 1, columns: [3] },
-        { kind: 'series', start: '1', step: '1' },
-      ),
+      editor.fillCells(id, [{ top: 0, bottom: 1, columns: [3] }], {
+        kind: 'series',
+        start: '1',
+        step: '1',
+      }),
     ).toEqual({ ok: false, error: 'invalid-enum' });
   });
 
   it('reports a series that cannot be made', () => {
     const { store, id, editor } = setup({ rows: rows() });
     const box = { top: 0, bottom: 1, columns: [2] };
-    expect(editor.fillCells(id, box, { kind: 'series', start: 'x', step: '1' })).toEqual({
+    expect(editor.fillCells(id, [box], { kind: 'series', start: 'x', step: '1' })).toEqual({
       ok: false,
       error: 'invalid-start',
     });
     expect(
-      editor.fillCells(id, box, { kind: 'series', start: '1', step: '1', template: 'n' }),
+      editor.fillCells(id, [box], { kind: 'series', start: '1', step: '1', template: 'n' }),
     ).toEqual({
       ok: false,
       error: 'invalid-template',
     });
-    expect(editor.fillCells(id, box, { kind: 'dates', start: 'x', step: 1, unit: 'day' })).toEqual({
+    expect(
+      editor.fillCells(id, [box], { kind: 'dates', start: 'x', step: 1, unit: 'day' }),
+    ).toEqual({
       ok: false,
       error: 'invalid-start-date',
     });
@@ -554,11 +553,10 @@ describe('ResultEditor.fillCells (V12.6)', () => {
   it('skips deleted rows and rows that are not there', () => {
     const { store, id, editor } = setup({ rows: rows() });
     editor.rowAction(id, 'delete', [1]);
-    const done = editor.fillCells(
-      id,
-      { top: 0, bottom: 5, columns: [1] },
-      { kind: 'value', input: { kind: 'text', text: 'x' } },
-    );
+    const done = editor.fillCells(id, [{ top: 0, bottom: 5, columns: [1] }], {
+      kind: 'value',
+      input: { kind: 'text', text: 'x' },
+    });
     expect(done).toEqual({ ok: true, changed: 3, skipped: 3, error: 'row-deleted' });
     expect(shown(store, id, 1)).toEqual(['x', 'n2', 'x', 'x']);
   });
@@ -566,11 +564,12 @@ describe('ResultEditor.fillCells (V12.6)', () => {
   it('fills new rows too', () => {
     const { store, id, editor } = setup({ rows: rows() });
     editor.rowAction(id, 'add', []);
-    editor.fillCells(
-      id,
-      { top: 3, bottom: 4, columns: [1] },
-      { kind: 'series', start: '1', step: '1', template: 'x{n}' },
-    );
+    editor.fillCells(id, [{ top: 3, bottom: 4, columns: [1] }], {
+      kind: 'series',
+      start: '1',
+      step: '1',
+      template: 'x{n}',
+    });
     expect(shown(store, id, 1)).toEqual(['n1', 'n2', 'n3', 'x1', 'x2']);
   });
 
@@ -578,25 +577,25 @@ describe('ResultEditor.fillCells (V12.6)', () => {
     const readOnly = setup({ rows: rows(), edit: { editable: false, reason: 'no-key' } });
     const value = { kind: 'value', input: { kind: 'null' } } as const;
     expect(
-      readOnly.editor.fillCells(readOnly.id, { top: 0, bottom: 0, columns: [1] }, value),
+      readOnly.editor.fillCells(readOnly.id, [{ top: 0, bottom: 0, columns: [1] }], value),
     ).toEqual({
       ok: false,
       error: 'not-editable',
     });
     const { id, editor } = setup({ rows: rows() });
-    expect(editor.fillCells(id, { top: 2, bottom: 1, columns: [1] }, value)).toEqual({
+    expect(editor.fillCells(id, [{ top: 2, bottom: 1, columns: [1] }], value)).toEqual({
       ok: false,
       error: 'no-such-row',
     });
-    expect(editor.fillCells(id, { top: 0, bottom: 1, columns: [] }, value)).toEqual({
+    expect(editor.fillCells(id, [{ top: 0, bottom: 1, columns: [] }], value)).toEqual({
       ok: false,
       error: 'no-such-row',
     });
-    expect(editor.fillCells(id, { top: 0, bottom: 200_000, columns: [1] }, value)).toEqual({
+    expect(editor.fillCells(id, [{ top: 0, bottom: 200_000, columns: [1] }], value)).toEqual({
       ok: false,
       error: 'too-many-cells',
     });
-    expect(editor.fillCells('result-404', { top: 0, bottom: 0, columns: [1] }, value)).toEqual({
+    expect(editor.fillCells('result-404', [{ top: 0, bottom: 0, columns: [1] }], value)).toEqual({
       ok: false,
       error: 'not-editable',
     });
@@ -604,9 +603,62 @@ describe('ResultEditor.fillCells (V12.6)', () => {
 
   it('cannot copy down from a row that is not there', () => {
     const { id, editor } = setup({ rows: rows() });
-    expect(editor.fillCells(id, { top: 50, bottom: 52, columns: [1] }, { kind: 'down' })).toEqual({
-      ok: false,
-      error: 'no-such-row',
-    });
+    expect(editor.fillCells(id, [{ top: 50, bottom: 52, columns: [1] }], { kind: 'down' })).toEqual(
+      {
+        ok: false,
+        error: 'no-such-row',
+      },
+    );
+  });
+});
+
+describe('ResultEditor.fillCells with several blocks (V18.2)', () => {
+  const rows = (): NewResult['rows'] =>
+    [1, 2, 3, 4].map((id) => [id, `n${id}`, id * 10, 'new', null, id]);
+  const column = (store: ResultStore, id: string, at: number): unknown[] =>
+    (store.window(id, 0, 10)?.rows ?? []).map((row) => row[at]);
+
+  it('puts the value into the picked cells and no others', () => {
+    const { store, id, editor } = setup({ rows: rows() });
+    const done = editor.fillCells(
+      id,
+      [
+        { top: 0, bottom: 0, columns: [1] },
+        { top: 2, bottom: 2, columns: [1, 2] },
+      ],
+      { kind: 'value', input: { kind: 'text', text: '7' } },
+    );
+    expect(done).toEqual({ ok: true, changed: 3, skipped: 0 });
+    expect(column(store, id, 1)).toEqual(['7', 'n2', '7', 'n4']);
+    expect(column(store, id, 2)).toEqual([10, 20, 7, 40]);
+  });
+
+  it('goes on with a series from block to block, and copies each column down from its top', () => {
+    const { store, id, editor } = setup({ rows: rows() });
+    const blocks = [
+      { top: 3, bottom: 3, columns: [2] },
+      { top: 0, bottom: 1, columns: [2] },
+    ];
+    editor.fillCells(id, blocks, { kind: 'series', start: '1', step: '1' });
+    expect(column(store, id, 2)).toEqual([1, 2, 30, 3]);
+    editor.fillCells(id, blocks, { kind: 'down' });
+    expect(column(store, id, 2)).toEqual([1, 1, 30, 1]);
+  });
+
+  it('refuses no blocks, and too many cells in all of them together', () => {
+    const { id, editor } = setup({ rows: rows() });
+    const fill = { kind: 'value', input: { kind: 'null' } } as const;
+    expect(editor.fillCells(id, [], fill)).toEqual({ ok: false, error: 'no-such-row' });
+    const half = { bottom: MAX_FILL_CELLS - 1, columns: [1] };
+    expect(
+      editor.fillCells(
+        id,
+        [
+          { top: 0, ...half },
+          { top: MAX_FILL_CELLS, bottom: MAX_FILL_CELLS, columns: [1] },
+        ],
+        fill,
+      ),
+    ).toEqual({ ok: false, error: 'too-many-cells' });
   });
 });

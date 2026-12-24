@@ -14,6 +14,9 @@ import type { RowAction } from '../../../../src/shared/row-action';
 
   /** How long the selection must stay still before its totals are asked for. */
   const TOTALS_DELAY_MS = 150;
+
+  /** Longest value offered as a hint in the WHERE field. */
+  const MAX_HINT_VALUE = 80;
   import type { RpcPeer } from '../../../../src/shared/rpc';
   import type { Translate } from '../../lib/i18n';
   import type { TableFilter } from '../../../../src/shared/table-filter';
@@ -55,6 +58,7 @@ import type { RowAction } from '../../../../src/shared/row-action';
   import ColumnFilter from './ColumnFilter.svelte';
   import {
     conditionOn,
+    type DistinctValues,
     distinctValues,
     filteredColumnNames,
     withColumnCondition,
@@ -89,7 +93,8 @@ import type { RowAction } from '../../../../src/shared/row-action';
   import ViewSettings from './ViewSettings.svelte';
   import ValuePanel from './ValuePanel.svelte';
   import { RowCache, windowFor } from './rows';
-  import { type CellRef, type SelectionInfo } from './selection';
+  import { blocksOf, type CellRef, type SelectionInfo } from './selection';
+  import { pickedCells, rowsCovered } from '../../../../src/shared/cell-block';
 
   /** What the Export menu offers, in its order: the everyday formats first. */
   const EXPORTS = ['csv', 'json', 'sql', 'markdown', 'xlsx'] as const;
@@ -237,6 +242,7 @@ import type { RowAction } from '../../../../src/shared/row-action';
   /** The filter bar of a table view, the columns it offers and whether a request is out. */
   let filterOpen = $state(false);
   let filterColumns = $state<string[]>([]);
+  let columnTypes = $state.raw<ReadonlyMap<string, string>>(new Map());
   let filtering = $state(false);
   /** Which columns are hidden or pinned, per kind of result (the same columns share a view). */
   let views = $state<Record<string, ColumnView>>({});
@@ -544,6 +550,15 @@ import type { RowAction } from '../../../../src/shared/row-action';
     }
   }
 
+  /** The blocks of a selection that is more than one rectangle, as a request carries them. */
+  function sentBlocks(selection: SelectionInfo | undefined): {
+    blocks?: { top: number; bottom: number; columns: number[] }[];
+  } {
+    return selection?.blocks === undefined
+      ? {}
+      : { blocks: selection.blocks.map((block) => ({ ...block, columns: [...block.columns] })) };
+  }
+
   async function copyAs(format: CopyFormat): Promise<void> {
     const tab = activeTab;
     if (tab === undefined || tab.error !== undefined) {
@@ -559,6 +574,7 @@ import type { RowAction } from '../../../../src/shared/row-action';
         format,
         ...(selected === undefined ? {} : { top: selected.top, bottom: selected.bottom }),
         ...(columns === undefined ? {} : { columns: [...columns] }),
+        ...sentBlocks(selected),
       });
       if (answer.ok) {
         copyNote = t('grid.copied', answer.rows ?? 0);
@@ -598,6 +614,23 @@ import type { RowAction } from '../../../../src/shared/row-action';
     ),
   );
 
+  /** The distinct values of a column among the first loaded rows. */
+  function valuesSeen(column: number): DistinctValues {
+    const rows = Math.min(displayCount(activeTab), 1000);
+    return distinctValues(
+      Array.from({ length: rows }, (_, row) => rowAt(row)),
+      column,
+    );
+  }
+
+  /** The same by name, for the hints of the WHERE field; a wall of text is no hint. */
+  function seenValues(name: string): readonly string[] {
+    const column = activeTab?.columns.findIndex((candidate) => candidate.name === name) ?? -1;
+    return column === -1
+      ? []
+      : valuesSeen(column).values.filter((value) => value.length <= MAX_HINT_VALUE);
+  }
+
   function openColumnFilter(column: number, anchor: HTMLElement): void {
     const box = anchor.getBoundingClientRect();
     columnFilter =
@@ -614,21 +647,25 @@ import type { RowAction } from '../../../../src/shared/row-action';
     if (tab === undefined || name === undefined) {
       return;
     }
-    void onApplyFilter(withColumnCondition(tab.filter, name, condition));
+    void requestFilter(withColumnCondition(tab.filter, name, condition)).then((refusal) => {
+      failure = refusal;
+    });
   }
 
-  async function onApplyFilter(filter: TableFilter | null): Promise<void> {
+  /** Reads the table with a filter; resolves to why the server refused it (the rows then stay). */
+  async function requestFilter(filter: TableFilter | null): Promise<string | undefined> {
     const tab = activeTab;
     if (tab === undefined || filtering) {
-      return;
+      return undefined;
     }
     filtering = true;
     failure = undefined;
     try {
       // The host answers by re-sending the state with the filtered result as a new tab.
-      await rpc.request('filterTable', { resultId: tab.id, filter });
+      const answer = await rpc.request('filterTable', { resultId: tab.id, filter });
+      return answer.error;
     } catch (error) {
-      failure = error instanceof Error ? error.message : t('filter.failed');
+      return error instanceof Error ? error.message : t('filter.failed');
     } finally {
       filtering = false;
     }
@@ -659,6 +696,7 @@ import type { RowAction } from '../../../../src/shared/row-action';
         top: block.top,
         bottom: block.bottom,
         columns: [...block.columns],
+        ...sentBlocks(block),
         fill,
       });
       if (!answer.ok) {
@@ -755,8 +793,13 @@ import type { RowAction } from '../../../../src/shared/row-action';
   /** Copies the selected cells as TSV, fetching whatever is not loaded yet. */
   async function copySelection(tab: ResultTab, selection: SelectionInfo): Promise<void> {
     failure = undefined;
-    if (selection.bottom - selection.top + 1 > MAX_COPY_ROWS) {
+    copyNote = undefined;
+    if (rowsCovered(blocksOf(selection)) > MAX_COPY_ROWS) {
       failure = t('grid.copyError.too-many-rows');
+      return;
+    }
+    if (selection.blocks !== undefined) {
+      await copyBlocks(tab, selection);
       return;
     }
     try {
@@ -780,6 +823,57 @@ import type { RowAction } from '../../../../src/shared/row-action';
         offset += window.rows.length;
       }
       rpc.emit('copyText', { text: toTsv(rows) });
+      copyNote = t('grid.copiedCells', rows.length * selection.columns.length);
+    } catch (error) {
+      failure = error instanceof Error ? error.message : t('grid.copyFailed');
+    }
+  }
+
+  /**
+   * Copies cells picked here and there: the rows and columns that have one keep their
+   * places, and what was not picked between them is blank, so it pastes as it looked.
+   */
+  async function copyBlocks(tab: ResultTab, selection: SelectionInfo): Promise<void> {
+    const picked = pickedCells(blocksOf(selection));
+    try {
+      const lines: CellValue[][] = [];
+      let window: readonly (readonly CellValue[])[] = [];
+      let from = 0;
+      for (const [at, row] of picked.rows.entries()) {
+        let cells = rowAt(row) ?? window[row - from];
+        if (cells === undefined) {
+          // Rows that follow without a break come in one request.
+          let last = at;
+          while (
+            picked.rows[last + 1] === (picked.rows[last] ?? 0) + 1 &&
+            last + 1 - at < MAX_WINDOW_ROWS
+          ) {
+            last += 1;
+          }
+          const answer = await rpc.request('rows', {
+            resultId: tab.id,
+            offset: row,
+            limit: last - at + 1,
+          });
+          if (answer.resultId !== gridState?.activeId) {
+            return;
+          }
+          window = answer.rows;
+          from = row;
+          cells = window[0] ?? [];
+        }
+        const own = cells;
+        lines.push(
+          selection.columns.map((column) =>
+            picked.cells[at]?.has(column) === true ? (own[column] ?? null) : '',
+          ),
+        );
+      }
+      rpc.emit('copyText', { text: toTsv(lines) });
+      copyNote = t(
+        'grid.copiedCells',
+        picked.cells.reduce((sum, columns) => sum + columns.size, 0),
+      );
     } catch (error) {
       failure = error instanceof Error ? error.message : t('grid.copyFailed');
     }
@@ -792,7 +886,9 @@ import type { RowAction } from '../../../../src/shared/row-action';
     if (
       tab === undefined ||
       selection === undefined ||
-      (selection.bottom === selection.top && selection.columns.length < 2)
+      (selection.blocks === undefined &&
+        selection.bottom === selection.top &&
+        selection.columns.length < 2)
     ) {
       totals = undefined;
       return;
@@ -809,6 +905,7 @@ import type { RowAction } from '../../../../src/shared/row-action';
         top: selection.top,
         bottom: selection.bottom,
         columns: [...selection.columns],
+        ...sentBlocks(selection),
       });
       if (ask === totalsAsked) {
         totals = answer.stale === true ? undefined : answer;
@@ -1097,6 +1194,11 @@ import type { RowAction } from '../../../../src/shared/row-action';
       if (tab?.page !== undefined && tab.columns.length > 0) {
         // A failed read has no columns, but the bar still needs them to be corrected.
         filterColumns = tab.columns.map((column) => column.name);
+        columnTypes = new Map(
+          tab.columns.flatMap((column) =>
+            column.dataType === undefined ? [] : [[column.name, column.dataType] as const],
+          ),
+        );
       }
       // Rows are kept only while the very same result in the very same order is
       // still on screen; sorting changes which row sits at which index.
@@ -1735,9 +1837,9 @@ import type { RowAction } from '../../../../src/shared/row-action';
           columns={filterColumns}
           applied={activeTab.filter}
           busy={filtering}
-          onApply={(filter: TableFilter | null) => {
-            void onApplyFilter(filter);
-          }}
+          types={columnTypes}
+          valuesOf={seenValues}
+          onApply={requestFilter}
           {t}
         />
       {/key}
@@ -2068,7 +2170,7 @@ import type { RowAction } from '../../../../src/shared/row-action';
   {#if fillOpen && selected !== undefined}
     {@const block = selected}
     <FillDialog
-      rows={block.bottom - block.top + 1}
+      rows={rowsCovered(blocksOf(block))}
       columns={block.columns.length}
       onFill={(fill: FillSpec) => onFill(block, fill)}
       onClose={() => {
@@ -2096,10 +2198,7 @@ import type { RowAction } from '../../../../src/shared/row-action';
     <ColumnFilter
       columnName={name}
       anchor={{ left: target.left, bottom: target.bottom }}
-      values={distinctValues(
-        Array.from({ length: Math.min(displayCount(activeTab), 1000) }, (_, row) => rowAt(row)),
-        target.column,
-      )}
+      values={valuesSeen(target.column)}
       current={conditionOn(activeTab.filter, name)}
       onApply={(condition: { operator: FilterOperator; value?: string } | undefined) => {
         applyColumnFilter(target.column, condition);

@@ -13,6 +13,7 @@ import type {
 import type { CellValue } from '../../shared/cell-value';
 import type { MetadataReader, TableDump, TypeDump } from '../driver';
 import { groupForeignKeys, groupIndexes, groupKeys } from '../common/keys';
+import { indexCondition } from './create-text';
 import { quoteIdentifier } from './dialect';
 import type { SqliteParam } from './protocol';
 import { readSqliteStructure } from './structure';
@@ -151,19 +152,28 @@ export class SqliteMetadata implements MetadataReader {
   async listIndexes(table: TableRef): Promise<IndexInfo[]> {
     // An INTEGER PRIMARY KEY is the rowid itself and has no index to list.
     const rows = await this.session.queryRows(
-      `SELECT l.name, l."unique", l.origin, i.name FROM pragma_index_list(?) AS l
+      `SELECT l.name, l."unique", l.origin, i.name,
+              CASE WHEN l.partial = 1
+                   THEN (SELECT m.sql FROM sqlite_master m WHERE m.type = 'index' AND m.name = l.name) END
+       FROM pragma_index_list(?) AS l
        JOIN pragma_index_xinfo(l.name) AS i
        WHERE i."key" = 1
        ORDER BY l.origin <> 'pk', l.name, i.seqno`,
       [table.name],
     );
     return groupIndexes(
-      rows.map((row) => ({
-        name: asText(row[0]),
-        column: asText(row[3]),
-        unique: asNumber(row[1]) === 1,
-        primary: asText(row[2]) === 'pk',
-      })),
+      rows.map((row) => {
+        const sql = asText(row[4]);
+        const where = sql === undefined ? undefined : indexCondition(sql);
+        return {
+          name: asText(row[0]),
+          column: asText(row[3]),
+          unique: asNumber(row[1]) === 1,
+          primary: asText(row[2]) === 'pk',
+          // An index of some rows only: the designer leaves it as it is.
+          ...(where === undefined ? {} : { where }),
+        };
+      }),
     );
   }
 

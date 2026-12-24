@@ -153,14 +153,15 @@ export function cliCommand(
     case 'sqlite':
       return { program, args: [config.file ?? ''], env: {}, asksPassword: false };
     case 'mssql': {
-      const [server, instance] = host.split('/');
+      // `srv\SQLEXPRESS`, as the driver takes it: a port wins over the instance name.
+      const slash = host.indexOf('\\');
+      const server = slash < 0 ? host : host.slice(0, slash);
+      const named = slash >= 0 && endpoint === undefined && config.port === undefined;
       return {
         program,
         args: [
           '-S',
-          instance !== undefined && endpoint === undefined && config.port === undefined
-            ? `${server ?? host}\\${instance}`
-            : `${server ?? host},${port}`,
+          named ? host : `${server},${port}`,
           ...(user === '' ? [] : ['-U', user]),
           ...(database === '' ? [] : ['-d', database]),
           ...(config.ssl === undefined ? [] : ['-N']),
@@ -171,7 +172,12 @@ export function cliCommand(
       };
     }
     case 'clickhouse':
-      // The client speaks the native protocol, not HTTP: its port is the server's default.
+      // The client speaks the native protocol, not HTTP: its port is the server's default. A
+      // tunnel or proxy leads to the HTTP port only, and without it the client would end up at
+      // whatever ClickHouse runs on this machine.
+      if (endpoint !== undefined) {
+        return undefined;
+      }
       return {
         program,
         args: [

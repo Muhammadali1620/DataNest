@@ -5,6 +5,7 @@ import {
   installExactDates,
   OracleDateText,
 } from '../../../../src/drivers/oracle/exact-dates';
+import { datetimeLiteral } from '../../../../src/drivers/oracle/dialect';
 
 interface Moment {
   readonly year: number;
@@ -209,7 +210,14 @@ describe('OracleDateText.format', () => {
 });
 
 describe('installExactDates', () => {
-  type Reader = (this: { readBytesWithLength(): Uint8Array | null | undefined }) => unknown;
+  type Reader = (
+    this: {
+      readBytesWithLength(): Uint8Array | null | undefined;
+      caps?: { dbTzOffset?: number | null; dbTzRegion?: string | null };
+    },
+    useLocalTime?: boolean,
+    useDatabaseZone?: boolean,
+  ) => unknown;
   const reader = (): Reader => BaseBuffer.prototype.readOracleDate as Reader;
 
   it('makes the driver read column dates as their exact parts', () => {
@@ -224,6 +232,57 @@ describe('installExactDates', () => {
     installExactDates();
     expect(reader().call({ readBytesWithLength: () => null })).toBeNull();
     expect(reader().call({ readBytesWithLength: () => undefined })).toBeNull();
+  });
+
+  describe('TIMESTAMP WITH LOCAL TIME ZONE', () => {
+    const bytes = Uint8Array.from(timestampBytes({ year: 2026, month: 12, day: 24, hour: 10 }, 0));
+    const read = (
+      caps?: { dbTzOffset?: number | null; dbTzRegion?: string | null },
+      useDatabaseZone = true,
+    ): string => {
+      installExactDates();
+      const value = reader().call(
+        { readBytesWithLength: () => bytes, ...(caps === undefined ? {} : { caps }) },
+        false,
+        useDatabaseZone,
+      );
+      return (value as OracleDateText).format(0);
+    };
+
+    it('says the zone of the database, which the server leaves out', () => {
+      expect(read({ dbTzOffset: 0, dbTzRegion: null })).toBe('2026-12-24 10:00:00 +00:00');
+      expect(read({ dbTzOffset: 300 })).toBe('2026-12-24 10:00:00 +05:00');
+      expect(read({ dbTzOffset: -210 })).toBe('2026-12-24 10:00:00 -03:30');
+    });
+
+    it('takes a zone the driver does not know for UTC, as the driver does', () => {
+      expect(read({ dbTzOffset: null })).toBe('2026-12-24 10:00:00 +00:00');
+      expect(read()).toBe('2026-12-24 10:00:00 +00:00');
+    });
+
+    it('names the region of a database that keeps its time in one', () => {
+      expect(read({ dbTzOffset: null, dbTzRegion: 'Europe/Berlin' })).toBe(
+        '2026-12-24 10:00:00 Europe/Berlin',
+      );
+    });
+
+    it('goes back to the server as the same moment, whatever the zone of the session', () => {
+      expect(datetimeLiteral(read({ dbTzOffset: 0 }))).toBe(
+        "TIMESTAMP '2026-12-24 10:00:00 +00:00'",
+      );
+      expect(datetimeLiteral(read({ dbTzRegion: 'Europe/Berlin' }))).toBe(
+        "TIMESTAMP '2026-12-24 10:00:00 Europe/Berlin'",
+      );
+    });
+
+    it('leaves a plain TIMESTAMP without a zone', () => {
+      expect(read({ dbTzOffset: 300 }, false)).toBe('2026-12-24 10:00:00');
+    });
+
+    it('reads NULL', () => {
+      installExactDates();
+      expect(reader().call({ readBytesWithLength: () => null }, false, true)).toBeNull();
+    });
   });
 
   it('replaces the method only once', () => {

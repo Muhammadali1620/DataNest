@@ -80,3 +80,16 @@ describe('transferValue', () => {
     expect(transferValue(bytes, { kind: 'binary' })).toBe(bytes);
   });
 });
+
+describe('toUtc in the first centuries', () => {
+  it('keeps years below 100, which Date.UTC would take for the 1900s', () => {
+    expect(toUtc('0001-01-01 00:00:00+00')).toBe('0001-01-01 00:00:00');
+    expect(toUtc('0099-12-31 23:30:00-01')).toBe('0100-01-01 00:30:00');
+    expect(toUtc('0100-01-01 00:00:00.5+01')).toBe('0099-12-31 23:00:00.5');
+  });
+
+  it('keeps leap days when the offset crosses them', () => {
+    expect(toUtc('0004-03-01 00:00:00+01')).toBe('0004-02-29 23:00:00');
+    expect(toUtc('2023-03-01 00:00:00+01')).toBe('2023-02-28 23:00:00');
+  });
+});

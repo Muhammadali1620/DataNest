@@ -487,6 +487,8 @@ export const ru: Record<MessageKey, string> = {
   'redis.head': 'начало',
   'redis.add': 'Добавить',
   'redis.save': 'Сохранить',
+  'redis.staleDraft':
+    'Значение на сервере изменилось, пока вы печатали; ваш текст сохранён, а сохранение заменит изменение. «Обновить» покажет значение с сервера',
   'redis.deleteItem': 'Удалить',
   'redis.close': 'Закрыть',
   'redis.bytes': '{0} байт',
@@ -566,7 +568,7 @@ export const ru: Record<MessageKey, string> = {
   'form.redis.databaseHint': '0, если пусто; у кластера только база 0',
   'form.redis.userHint': 'Пользователь ACL (Redis 6+); пусто — пользователь default',
   'form.redis.sshNote':
-    'SSH-туннель ведёт к одному серверу: подключения через Sentinel и к кластеру идут напрямую.',
+    'SSH-туннель или прокси ведёт к одному серверу: подключения через Sentinel и к кластеру идут напрямую.',
   'form.redis.initCommands': 'Команды при подключении',
   'form.redis.initCommandsHint':
     'Команды Redis по одной на строку; выполняются в начале каждой сессии',
@@ -600,7 +602,7 @@ export const ru: Record<MessageKey, string> = {
   'form.mongo.mechanism.x509': 'Клиентский сертификат X.509',
   'form.mongo.databaseHint': 'Открывается первой; пусто — все базы, которые вам видны',
   'form.mongo.sshNote':
-    'SSH-туннель ведёт к одному серверу: replica set и SRV-записи подключаются напрямую.',
+    'SSH-туннель или прокси ведёт к одному серверу: replica set и SRV-записи подключаются напрямую.',
   'form.mongo.error.tooManyNodes': 'Не больше 50 дополнительных участников',
   'form.mongo.error.srvPort': 'У SRV-записи нет порта и других участников',
   'form.mongo.error.name': 'В имени есть символы, которые MongoDB не допускает',
@@ -839,7 +841,7 @@ export const ru: Record<MessageKey, string> = {
   'form.ssh.moveUp': 'Выше',
   'form.ssh.moveDown': 'Ниже',
   'grid.keys':
-    'Стрелки — переход, Shift — расширить выделение, Enter или F2 — редактировать ячейку, Ctrl+C — копировать, Shift+Alt+Вверх — сортировать по колонке, Shift+Alt+Влево и Вправо — менять её ширину, F4 — значение целиком.',
+    'Стрелки — переход, Shift — расширить выделение, Ctrl+клик — добавить или убрать ячейку, Enter или F2 — редактировать ячейку, Ctrl+C — копировать, Shift+Alt+Вверх — сортировать по колонке, Shift+Alt+Влево и Вправо — менять её ширину, F4 — значение целиком.',
   'grid.rowNew': 'новая строка,',
   'grid.rowDeleted': 'удалённая строка,',
   'grid.cellChanged': '(изменено, не сохранено)',
@@ -858,7 +860,7 @@ export const ru: Record<MessageKey, string> = {
   'grid.moreRows': 'ещё {0} строк загрузятся при прокрутке',
   'grid.loadFailed': 'Не удалось загрузить строки',
   'grid.resize': 'Изменить ширину колонки {0}',
-  'grid.followLink': 'Ctrl+клик или F12: открыть строку в {0}',
+  'grid.followLink': 'Alt+клик или F12: открыть строку в {0}',
   'grid.linkFailed': 'Не удалось открыть связанную строку',
   'grid.linkError.no-link': 'Эта колонка не внешний ключ',
   'grid.linkError.no-such-row': 'Строки уже нет; выполните запрос заново',
@@ -924,7 +926,10 @@ export const ru: Record<MessageKey, string> = {
   'filter.addCondition': '+ Условие',
   'filter.removeCondition': 'Убрать условие',
   'filter.where': 'WHERE',
-  'filter.wherePlaceholder': "или своё условие WHERE, например price > 10 AND status = 'new'",
+  'filter.wherePlaceholder': 'Напишите условие, например {0}',
+  'filter.whereHint':
+    'Имена колонок и команды — в любом регистре, кавычки у значения из одного слова можно не ставить. Ctrl+Пробел — подсказки, Enter — применить',
+  'filter.hints': 'Подсказки для условия',
   'filter.apply': 'Применить',
   'filter.clear': 'Сбросить',
   'filter.failed': 'Не удалось применить фильтр',
@@ -943,6 +948,7 @@ export const ru: Record<MessageKey, string> = {
   'grid.copyAs': 'Копировать как…',
   'grid.copyAsHint': 'Скопировать выделенные ячейки (или весь результат) в другом формате',
   'grid.copied': 'Скопировано строк: {0}',
+  'grid.copiedCells': 'Скопировано ячеек: {0}',
   'grid.copyFormat.tsv': 'Текст с заголовками',
   'grid.copyFormat.csv': 'CSV',
   'grid.copyFormat.json': 'JSON',
@@ -1031,7 +1037,7 @@ export const ru: Record<MessageKey, string> = {
   'grid.readOnly.graph': 'узлы и связи меняются запросами Cypher, а не в таблице',
   'grid.readOnly.connection-read-only': 'подключение только для чтения',
   'grid.editHint':
-    'Двойной щелчок или Enter — правка · Delete — NULL · Ctrl+Delete — удалить строки',
+    'Потянуть мышью или Ctrl+клик — выделить ячейки, Ctrl+C — скопировать · Двойной щелчок или Enter — правка · Delete — NULL · Ctrl+Delete — удалить строки',
   'grid.editToolbar': 'Правка строк',
   'grid.setNull': 'Поставить NULL',
   'grid.setDefault': 'Поставить DEFAULT',
@@ -1528,6 +1534,7 @@ export const ru: Record<MessageKey, string> = {
   'monitor.mine': '(эта страница)',
   'monitor.blockedBy': 'ждёт {0}',
   'monitor.noProcesses': 'Процессов нет.',
+  'monitor.noAnswer': 'Сервер не отвечает уже {0} с',
   'monitor.nothing': 'Под фильтр ничего не подходит.',
   'monitor.process': 'Процесс {0}',
   'monitor.noQuery': 'Запроса нет.',

@@ -16,7 +16,7 @@ import {
   type Temporal,
   versioningOn,
 } from './definitions';
-import { quoteIdentifier, quoteTable } from './quote';
+import { quoteIdentifier, quoteString, quoteTable } from './quote';
 
 export async function readMssqlTableDump(
   read: MssqlRowReader,
@@ -153,7 +153,58 @@ async function typesOfColumns(
   return new Set(rows.filter((row) => wanted.has(text(row[0]))).map((row) => text(row[1])));
 }
 
-/** `ALTER SEQUENCE … RESTART WITH` the next number; an identity goes on by itself. */
+/** The largest and smallest number an identity column of each type takes. */
+const INTEGER_RANGES: Readonly<Record<string, readonly [bigint, bigint]>> = {
+  tinyint: [0n, 255n],
+  smallint: [-(2n ** 15n), 2n ** 15n - 1n],
+  int: [-(2n ** 31n), 2n ** 31n - 1n],
+  bigint: [-(2n ** 63n), 2n ** 63n - 1n],
+};
+
+/**
+ * Puts the identity of every table where it stands (V18.5). The rows alone leave it at the
+ * highest number among them, and the numbers of deleted rows would be given out again.
+ */
+export async function readMssqlIdentityPositions(
+  read: MssqlRowReader,
+  tables: readonly TableRef[],
+): Promise<string[]> {
+  const statements: string[] = [];
+  for (const table of tables) {
+    const target = quoteTable({ schema: schemaOf(table), name: table.name });
+    const [row] = await read(
+      `SELECT CAST(i.last_value AS varchar(40)), CAST(i.increment_value AS varchar(40)),
+              TYPE_NAME(i.system_type_id), i.precision
+       FROM sys.identity_columns i WHERE i.object_id = OBJECT_ID(@p1)`,
+      [target],
+    );
+    const last = optionalText(row?.[0]);
+    const step = optionalText(row?.[1]);
+    // Nothing was ever inserted: the new table starts where this one would.
+    if (last === undefined || step === undefined) {
+      continue;
+    }
+    const digits = 10n ** BigInt(Number(row?.[3]) || 1) - 1n;
+    const [min, max] = INTEGER_RANGES[text(row?.[2])] ?? [-digits, digits];
+    const next = BigInt(last) + BigInt(step);
+    const name = quoteString(target);
+    const reseed = (number: bigint | string): string =>
+      `DBCC CHECKIDENT (${name}, RESEED, ${number}) WITH NO_INFOMSGS`;
+    // The next row of a table that never had one takes the number itself, of any other the
+    // number after it; at the end of the range there is no next one to name.
+    statements.push(
+      next < min || next > max
+        ? reseed(last)
+        : `IF EXISTS (SELECT 1 FROM sys.identity_columns WHERE object_id = OBJECT_ID(${name}) AND last_value IS NULL)
+  ${reseed(next)}
+ELSE
+  ${reseed(last)}`,
+    );
+  }
+  return statements;
+}
+
+/** `ALTER SEQUENCE … RESTART WITH` the next number. */
 export async function readMssqlSequencePositions(
   read: MssqlRowReader,
   sequences: readonly ObjectRef[],

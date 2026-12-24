@@ -13,15 +13,16 @@ copied and exported exactly as the server sent it.
   Sorting covers every row, not just the ones on screen.
 - **Find in results** searches every cell of every row; `Enter` and `Shift+Enter` step
   through the matches.
-- **Columns**: hide, show and pin columns, drag a header edge to resize, double-click it to
-  fit the content.
+- **Columns**: drag a header by any part of it to put the column elsewhere: only what is on
+  screen changes, never the table. Drag the line between two headers to resize, double-click
+  it to fit the content. The **Columns** button hides, shows and pins columns.
 - **Density**: the purple button in the toolbar makes the rows compact, normal or
   comfortable (24, 32 or 40 px) and sets the widest a column gets on its own (240 to
   900 px). It applies at once and is remembered. Defaults for everyone:
   `datanest.results.rowHeight` and `datanest.results.maxColumnWidth`.
 - **Value panel** (`F4`): long text, pretty-printed JSON, a hex dump of binary data, images
   stored in BLOBs. **Record card** (`Shift+F4`): the focused row as a form.
-- A foreign key cell links to the row it points at: `Ctrl+click` or `F12`.
+- A foreign key cell links to the row it points at: the arrow in the cell, `Alt+click` or `F12`.
 - Spatial values of MySQL and MariaDB show as text — `SRID=4326;POINT(1.5 -2)` — rather
   than bytes. They are shown, not edited.
 - The value panel saves a cell to a file (**Save to File…**): a BLOB byte for byte, other
@@ -29,8 +30,11 @@ copied and exported exactly as the server sent it.
 
 ## Selecting and copying
 
-Select with the mouse, or the arrow keys with `Shift` for a range; `Ctrl+A` selects all.
-`Ctrl+C` copies the selection as TSV, ready to paste into a spreadsheet. When more than one
+Drag over the cells, or use the arrow keys with `Shift`, for a block; a drag past the edge
+scrolls. `Ctrl+click` (`Cmd+click`) adds a cell anywhere or takes one out, and a drag with
+`Ctrl` adds a block. `Ctrl+A` selects all. `Ctrl+C` copies the selection as TSV, ready to paste
+into a spreadsheet: cells of one column come one per line, and scattered cells keep their
+rows and columns with blanks between them. When more than one
 cell is selected, the bar above the grid shows how many hold a value and, for numbers, their
 sum, average, smallest and largest — exact for integers and decimals, marked `≈` when a
 floating-point value is in the mix. **Copy as** offers
@@ -70,6 +74,14 @@ press **Count**; **Load all** reads every row (after a question when there are m
 The page size menu has **Custom…** for any number of rows. Filter conditions are joined by
 **AND**; click the word between two conditions to make it **OR** (`a AND b OR c` reads
 `(a AND b) OR c`, as in SQL; the free `WHERE` text is always ANDed to the whole filter).
+
+The `WHERE` field is for a condition of your own, without the word itself:
+`deleted_at = 0 AND file LIKE '%.mp4'`. While you type it offers the columns, the operators
+and the values seen in the loaded rows (`Ctrl+Space` brings the list back, `Tab` or `Enter`
+takes the marked line). It forgives: column names and commands may be in any case, a value of
+one word may lack its quotes (`status = new`), as may a date (`created > 2026-12-01`), and
+a leading `WHERE` or a `;` at the end is dropped. The line above the grid shows the SQL that
+ran. When the server refuses the condition, its message is under the field and the rows stay.
 
 A bar above the SQL line of a table opens its other pages: **Properties**, **ER diagram**,
 **Test data**, **Compare**, **⋯** (DDL, dump to SQL, copy to another connection) and the

@@ -85,6 +85,11 @@ export class ManagedSession implements Session {
     return this.inner.transactionState?.();
   }
 
+  /** A statement is running, or its rows are still being read. */
+  get isBusy(): boolean {
+    return this.busy > 0;
+  }
+
   async cancel(): Promise<void> {
     try {
       await this.inner.cancel();

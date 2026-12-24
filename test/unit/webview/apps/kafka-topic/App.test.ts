@@ -464,3 +464,94 @@ describe('Kafka topic page: the look (V13.37)', () => {
     expect(screen.getByTestId('live').classList.contains('danger')).toBe(true);
   });
 });
+
+describe('Kafka topic page: which message is open (V18)', () => {
+  const rows = () => within(screen.getByTestId('messages')).getAllByRole('row').slice(1);
+
+  it('does not show the payload of one partition under the message of another', async () => {
+    const opened = await open(state({ read: true, messages: [message('5')] }));
+    await fireEvent.click(must(rows()[0]));
+    const detail = await screen.findByTestId('detail');
+    expect(within(detail).getByLabelText<HTMLTextAreaElement>('Value').value).toBe('value-5');
+    const other = message('5', { partition: 2, key: { text: 'k2' }, value: { text: 'other' } });
+    opened.host.emit('state', state({ read: true, partition: 2, messages: [other] }));
+    // Another message with the same offset: nobody opened it.
+    await waitFor(() => {
+      expect(screen.queryByTestId('detail')).toBeNull();
+    });
+    expect(rows()[0]?.classList.contains('current')).toBe(false);
+    await fireEvent.click(must(rows()[0]));
+    const next = await screen.findByTestId('detail');
+    expect(next.textContent).toContain('2');
+    expect(within(next).getByLabelText<HTMLTextAreaElement>('Value').value).toBe('other');
+    expect(within(next).getByLabelText<HTMLTextAreaElement>('Key').value).toBe('k2');
+  });
+
+  it('keeps the message open while new ones arrive, and tells big offsets apart', async () => {
+    // Neighbours a JavaScript number cannot hold.
+    const [first, second] = ['9007199254740992', '9007199254740993'];
+    const opened = await open(
+      state({ read: true, tailing: true, messages: [message(first), message(second)] }),
+    );
+    await fireEvent.click(must(rows()[1]));
+    const detail = await screen.findByTestId('detail');
+    expect(within(detail).getByLabelText<HTMLTextAreaElement>('Value').value).toBe(
+      `value-${second}`,
+    );
+    const messages = [message(first), message(second), message('9007199254740994')];
+    opened.host.emit('state', state({ read: true, tailing: true, messages }));
+    await waitFor(() => {
+      expect(rows()).toHaveLength(3);
+    });
+    expect(screen.getByTestId('detail')).toBe(detail);
+    expect(rows().map((row) => row.classList.contains('current'))).toEqual([false, true, false]);
+  });
+});
+
+describe('Kafka topic page: hex that does not parse (V18)', () => {
+  async function broken() {
+    const opened = await open(state());
+    await fireEvent.click(screen.getByRole('button', { name: 'Send a message' }));
+    const form = within(screen.getByTestId('produce'));
+    await fireEvent.click(form.getByRole('button', { name: 'Hex' }));
+    const value = form.getByLabelText<HTMLTextAreaElement>('Value');
+    await fireEvent.input(value, { target: { value: '48 65' } });
+    await fireEvent.input(value, { target: { value: '48 65 6' } });
+    const send = form.getByRole<HTMLButtonElement>('button', { name: 'Send' });
+    return { opened, form, value, send };
+  }
+
+  it('cannot be sent, not even as the last value that parsed', async () => {
+    const { opened, value, send } = await broken();
+    expect(send.disabled).toBe(true);
+    await fireEvent.click(send);
+    expect(sent(opened, 'produce')).toEqual([]);
+    await fireEvent.input(value, { target: { value: '48 65 6c' } });
+    expect(send.disabled).toBe(false);
+    await fireEvent.click(send);
+    await flush();
+    expect(sent(opened, 'produce')).toMatchObject([{ value: { text: 'Hel' } }]);
+  });
+
+  it('does not stand in the way of a tombstone, and is gone when the box comes back', async () => {
+    const { opened, form, send } = await broken();
+    const tombstone = form.getByLabelText('Tombstone (no value)');
+    await fireEvent.click(tombstone);
+    expect(send.disabled).toBe(false);
+    await fireEvent.click(tombstone);
+    expect(form.getByLabelText<HTMLTextAreaElement>('Value').value).toBe('He');
+    expect(send.disabled).toBe(false);
+    await fireEvent.click(send);
+    await flush();
+    expect(sent(opened, 'produce')).toMatchObject([{ value: { text: 'He' } }]);
+  });
+
+  it('is gone when the form is closed and opened again', async () => {
+    await broken();
+    const toggle = screen.getByRole('button', { name: 'Send a message' });
+    await fireEvent.click(toggle);
+    await fireEvent.click(toggle);
+    const form = within(screen.getByTestId('produce'));
+    expect(form.getByRole<HTMLButtonElement>('button', { name: 'Send' }).disabled).toBe(false);
+  });
+});

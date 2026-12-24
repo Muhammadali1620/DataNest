@@ -18,8 +18,13 @@ export class OracleDateText {
     readonly time: string,
     /** Nanoseconds past the second. */
     readonly nanos: number,
-    /** Minutes east of UTC, for TIMESTAMP WITH TIME ZONE; null for a named region. */
+    /**
+     * Minutes east of UTC, for a TIMESTAMP with a time zone; null for a value in UTC whose
+     * own zone is a named region.
+     */
     readonly offsetMinutes: number | null | undefined,
+    /** The region the time is in, where the server keeps it in one: `Europe/Berlin`. */
+    readonly region?: string,
   ) {}
 
   /** As Oracle prints it: fraction digits by the column's precision, then the offset. */
@@ -27,11 +32,13 @@ export class OracleDateText {
     const fraction =
       fractionDigits > 0 ? `.${String(this.nanos).padStart(9, '0').slice(0, fractionDigits)}` : '';
     const zone =
-      this.offsetMinutes === undefined
-        ? ''
-        : this.offsetMinutes === null
-          ? ' UTC'
-          : ` ${offsetText(this.offsetMinutes)}`;
+      this.region !== undefined
+        ? ` ${this.region}`
+        : this.offsetMinutes === undefined
+          ? ''
+          : this.offsetMinutes === null
+            ? ' UTC'
+            : ` ${offsetText(this.offsetMinutes)}`;
     return `${this.date} ${this.time}${fraction}${zone}`;
   }
 }
@@ -120,6 +127,25 @@ export function decodeOracleDate(buf: Uint8Array): OracleDateText {
 
 interface ReadingBuffer {
   readBytesWithLength(): Uint8Array | null | undefined;
+  /** What the driver knows of the server: its DBTIMEZONE, an offset or a region. */
+  readonly caps?: {
+    readonly dbTzOffset?: number | null;
+    readonly dbTzRegion?: string | null;
+  };
+}
+
+/**
+ * A TIMESTAMP WITH LOCAL TIME ZONE: the server sends it in the time zone of the database and
+ * leaves the zone out. Without it the text would be read back in the zone of the session,
+ * hours away from the moment it stands for.
+ */
+function inDatabaseZone(value: OracleDateText, caps: ReadingBuffer['caps']): OracleDateText {
+  const { date, time, nanos } = value;
+  const region = caps?.dbTzRegion ?? undefined;
+  return region === undefined
+    ? // As the driver itself does: a zone nobody told is UTC, Oracle's own default.
+      new OracleDateText(date, time, nanos, caps?.dbTzOffset ?? 0)
+    : new OracleDateText(date, time, nanos, undefined, region);
 }
 
 let installed = false;
@@ -131,8 +157,16 @@ export function installExactDates(): void {
   }
   installed = true;
   const prototype = bufferModule.BaseBuffer.prototype;
-  prototype.readOracleDate = function readOracleDate(this: ReadingBuffer): OracleDateText | null {
+  prototype.readOracleDate = function readOracleDate(
+    this: ReadingBuffer,
+    _useLocalTime?: boolean,
+    useDatabaseZone = false,
+  ): OracleDateText | null {
     const bytes = this.readBytesWithLength();
-    return bytes === null || bytes === undefined ? null : decodeOracleDate(bytes);
+    if (bytes === null || bytes === undefined) {
+      return null;
+    }
+    const value = decodeOracleDate(bytes);
+    return useDatabaseZone ? inDatabaseZone(value, this.caps) : value;
   };
 }

@@ -12,6 +12,7 @@
   import Icon from '../../components/Icon.svelte';
   import IconButton from '../../components/IconButton.svelte';
   import type { Translate } from '../../lib/i18n';
+  import { sameBytes } from '../redis-key/key-view';
   import ValueEditor from '../redis-key/ValueEditor.svelte';
   import AclEditor from './AclEditor.svelte';
   import { aclText, clockTime, KIND_TONE, timeText } from './node-view';
@@ -26,8 +27,10 @@
   let nodeState = $state<ZookeeperNodeState | undefined>(undefined);
   let busy = $state(false);
   let error = $state<string | undefined>(undefined);
-  /** What the user typed in the value box; undefined while it is as the server has it. */
+  /** What the user typed in the value box, as a value; undefined while its hex does not parse. */
   let draft = $state<RedisValue | undefined>(undefined);
+  /** The user typed in the value box: no state but the answer to a save or a refresh replaces it. */
+  let edited = $state(false);
   /** The ACL editor is open (V13.27). */
   let editingAcl = $state(false);
   let childName = $state('');
@@ -36,10 +39,16 @@
   let version = $state(0);
   /** The version of the data the value box was filled at: a save is checked against it. */
   let readVersion = $state(0);
+  /** The value the box was filled with. */
+  let readValue: RedisValue | undefined;
+  /** The user asked to read again: the next state replaces what is typed. */
+  let takeServer = false;
+  /** A save is on its way: its own new version is not a change by someone else. */
+  let saving = $state(false);
 
   /** The znode moved on while the user was typing: the text stays, the save will ask. */
   const stale = $derived(
-    draft !== undefined && nodeState !== undefined && nodeState.version !== readVersion,
+    edited && !saving && nodeState?.exists === true && nodeState.version !== readVersion,
   );
   /** The changes the watch saw, newest first. */
   const changes = $derived([...(nodeState?.events ?? [])].reverse());
@@ -70,17 +79,25 @@
 
   onMount(() => {
     const subscription = rpc.on('state', (next) => {
-      nodeState = next;
-      // A fresh read closes the editor: a refused change shows the ACL as it is now.
-      editingAcl = false;
-      // A refused save keeps the user's text in the box: only a fresh read replaces it.
-      // A change seen by the watch does not erase what the user is typing either.
-      const keepDraft = next.conflict === true || (next.watching === true && draft !== undefined);
-      if (!keepDraft) {
-        version += 1;
-        draft = undefined;
-        readVersion = next.version;
+      // Another ACL (saved here, or a refused change) closes its editor and shows what is there
+      // now; a state about anything else leaves the entries being typed alone.
+      if (takeServer || next.aversion !== nodeState?.aversion || next.czxid !== nodeState.czxid) {
+        editingAcl = false;
       }
+      nodeState = next;
+      // A refused save keeps the user's text in the box: only a fresh read replaces it.
+      // Nothing else erases what the user is typing either: the watch, a child, the ACL.
+      if (next.conflict === true) {
+        return;
+      }
+      if (edited && !takeServer) {
+        // Changed around the same value: nothing the user has not seen would be lost by a save.
+        if (sameBytes(next.value, readValue)) {
+          readVersion = next.version;
+        }
+        return;
+      }
+      fill(next);
     });
     rpc.emit('ready', {});
     return () => {
@@ -104,19 +121,76 @@
     }
   }
 
+  /** The value box starts over from what the server has. */
+  function fill(next: ZookeeperNodeState): void {
+    version += 1;
+    draft = undefined;
+    edited = false;
+    readValue = next.value;
+    readVersion = next.version;
+  }
+
+  /** What the user asked to read replaces what is in the box. */
+  function refresh(): void {
+    void run(async () => {
+      takeServer = true;
+      try {
+        await rpc.request('refresh', {});
+      } finally {
+        takeServer = false;
+      }
+    });
+  }
+
+  function store(value: RedisValue, dataVersion: number, overwrite = false): void {
+    void run(async () => {
+      saving = true;
+      try {
+        const { saved } = await rpc.request('save', {
+          value,
+          version: dataVersion,
+          ...(overwrite ? { overwrite: true } : {}),
+        });
+        if (saved) {
+          settle(value);
+        }
+      } finally {
+        saving = false;
+      }
+    });
+  }
+
+  /** The value is saved, and the state after it is here: the box shows it, unless the user typed on. */
+  function settle(value: RedisValue): void {
+    const state = nodeState;
+    if (state === undefined) {
+      return;
+    }
+    if (!edited || sameBytes(draft, value)) {
+      fill(state);
+    } else if (sameBytes(state.value, value)) {
+      readValue = value;
+      readVersion = state.version;
+    }
+  }
+
   function save(overwrite: boolean): void {
     const state = nodeState;
     const value = draft ?? state?.value;
-    if (state === undefined || value === undefined) {
-      return;
+    if (state !== undefined && value !== undefined) {
+      store(value, overwrite ? state.version : readVersion, overwrite);
     }
-    void run(() =>
-      rpc.request('save', {
-        value,
-        version: overwrite ? state.version : readVersion,
-        ...(overwrite ? { overwrite: true } : {}),
-      }),
-    );
+  }
+
+  function deleteNode(): void {
+    void run(async () => {
+      const { deleted } = await rpc.request('deleteNode', {});
+      if (deleted) {
+        // The text for a znode the user removed is not kept for a new one.
+        draft = undefined;
+        edited = false;
+      }
+    });
   }
 
   function saveAcl(acl: ZnodeAclEntry[], recursive: boolean): void {
@@ -124,13 +198,16 @@
     if (state === undefined) {
       return;
     }
-    void run(() =>
-      rpc.request('saveAcl', {
+    void run(async () => {
+      const { saved } = await rpc.request('saveAcl', {
         acl,
         aversion: state.aversion,
         ...(recursive ? { recursive: true } : {}),
-      }),
-    );
+      });
+      if (saved) {
+        editingAcl = false;
+      }
+    });
   }
 
   function addChild(): void {
@@ -187,14 +264,14 @@
           icon="refresh"
           label={t('redis.refresh')}
           disabled={busy}
-          onclick={() => void run(() => rpc.request('refresh', {}))}
+          onclick={refresh}
         />
         {#if nodeState.exists && !nodeState.readOnly && nodeState.path !== '/'}
           <IconButton
             icon="trash"
             label={t('zk.deleteNode')}
             disabled={busy}
-            onclick={() => void run(() => rpc.request('deleteNode', {}))}
+            onclick={deleteNode}
           />
         {/if}
       </div>
@@ -219,7 +296,7 @@
             type="button"
             class="button secondary"
             disabled={busy}
-            onclick={() => void run(() => rpc.request('refresh', {}))}>{t('zk.loadServer')}</button
+            onclick={refresh}>{t('zk.loadServer')}</button
           >
           {#if !nodeState.readOnly}
             <button type="button" class="button" disabled={busy} onclick={() => { save(true); }}
@@ -280,7 +357,7 @@
         <span class="empty-icon"><Icon name="circle-slash" size={24} /></span>
         <p class="empty-title" data-testid="gone">{t('zk.gone')}</p>
         <div class="empty-actions">
-          <button type="button" class="button secondary" disabled={busy} onclick={() => void run(() => rpc.request('refresh', {}))}
+          <button type="button" class="button secondary" disabled={busy} onclick={refresh}
             ><Icon name="refresh" />{t('redis.refresh')}</button
           >
           {#if !nodeState.readOnly}
@@ -288,8 +365,9 @@
               type="button"
               class="button"
               disabled={busy}
-              onclick={() =>
-                void run(() => rpc.request('save', { value: draft ?? { text: '' }, version: 0 }))}
+              onclick={() => {
+                store(draft ?? { text: '' }, 0);
+              }}
               ><Icon name="add" />{t('zk.create')}</button
             >
           {/if}
@@ -410,19 +488,20 @@
             <div class="string">
               {#key version}
                 <ValueEditor
-                  value={nodeState.value}
+                  value={draft ?? nodeState.value}
                   label={t('redis.value')}
                   rows={12}
                   grow
                   readonly={nodeState.readOnly}
                   {t}
                   onchange={(value: RedisValue | undefined) => {
+                    edited = true;
                     draft = value;
                   }}
                 />
               {/key}
             </div>
-            {#if !nodeState.readOnly && nodeState.value.truncated !== true}
+            {#if !nodeState.readOnly && (edited || nodeState.value.truncated !== true)}
               <footer class="actions">
                 <button
                   type="button"

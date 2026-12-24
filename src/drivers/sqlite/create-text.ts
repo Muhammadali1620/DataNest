@@ -1,6 +1,7 @@
-// What only the CREATE TABLE text of a SQLite table says (V17.4): the collation of a
-// column and whether a foreign key waits for the end of the transaction. The pragmas
-// leave both out, and a rebuild that did not know them would lose them.
+// What only the CREATE text of a SQLite table or index says (V17.4): the collation of a
+// column, whether a foreign key waits for the end of the transaction, the condition of a
+// partial index. The pragmas leave them out, and a rebuild that did not know them would
+// lose them.
 
 import { unquote } from '../../core/sql/completion-context';
 import { isTrivia, syntaxOf, textOf, tokenize, type Token } from '../../core/sql/tokenizer';
@@ -68,6 +69,26 @@ export function readCreateText(sql: string): CreateFacts {
     }
   }
   return { collations, deferredKeys };
+}
+
+/** The condition of a partial index, from its CREATE text: what follows WHERE after the columns. */
+export function indexCondition(sql: string): string | undefined {
+  let depth = 0;
+  let listed = false;
+  for (const token of tokenize(sql, SQLITE_TEXT_SYNTAX)) {
+    const text = textOf(sql, token);
+    if (token.kind === 'punctuation') {
+      depth += text === '(' ? 1 : text === ')' ? -1 : 0;
+      listed ||= text === ')' && depth === 0;
+    } else if (listed && token.kind === 'word' && text.toUpperCase() === 'WHERE') {
+      const condition = sql
+        .slice(token.end)
+        .replace(/[\s;]+$/u, '')
+        .trimStart();
+      return condition === '' ? undefined : condition;
+    }
+  }
+  return undefined;
 }
 
 const LITERAL =

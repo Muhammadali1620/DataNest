@@ -200,3 +200,16 @@ describe('exportBytes', () => {
     expect(exportBytes({ columns, rows: huge }, 'xlsx')).toEqual({ ok: false, error: 'too-large' });
   });
 });
+
+describe('JSON export of a JSON column', () => {
+  it('writes its numbers as the server sent them', () => {
+    const text = exportResult(
+      {
+        columns: [{ name: 'payload' }],
+        rows: [[{ kind: 'json', text: '{"id":12345678901234567890}' }]],
+      },
+      'json',
+    );
+    expect(text).toContain('"id": 12345678901234567890');
+  });
+});

@@ -179,6 +179,21 @@ function legend(names: readonly string[], width: number): { shapes: Shape[]; hei
   return { shapes, height: names.length === 0 ? 0 : y + LINE - PAD + 6 };
 }
 
+/**
+ * Where the tooltip of a point goes, as CSS: to the side of it with more room, across and
+ * down, so the edge of the chart never cuts it.
+ */
+export function tipPosition(
+  at: { readonly x: number; readonly y: number },
+  area: { readonly width: number; readonly height: number },
+): string {
+  const across =
+    at.x > area.width / 2 ? `right: ${area.width - at.x + 14}px` : `left: ${at.x + 14}px`;
+  const down =
+    at.y > area.height / 2 ? `bottom: ${area.height - at.y + 10}px` : `top: ${at.y + 10}px`;
+  return `${across}; ${down}`;
+}
+
 export function chartScene(options: SceneOptions): Scene {
   return options.kind === 'pie' ? pieScene(options) : axisScene(options);
 }

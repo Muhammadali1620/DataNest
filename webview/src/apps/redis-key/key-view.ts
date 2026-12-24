@@ -158,7 +158,8 @@ export interface PageItem {
   fields?: { field: RedisValue; value: RedisValue }[];
 }
 
-function sameBytes(a: RedisValue | undefined, b: RedisValue | undefined): boolean {
+/** Two values are the same bytes, whether they came as text or as hex. */
+export function sameBytes(a: RedisValue | undefined, b: RedisValue | undefined): boolean {
   return (a?.hex ?? `t:${a?.text ?? ''}`) === (b?.hex ?? `t:${b?.text ?? ''}`);
 }
 

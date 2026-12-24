@@ -9,7 +9,7 @@
     ServerMonitorProtocol,
     ServerMonitorState,
   } from '../../../../src/shared/protocols/server-monitor';
-  import type { RpcPeer } from '../../../../src/shared/rpc';
+  import { answerWithin, DEFAULT_RPC_TIMEOUT_MS, type RpcPeer } from '../../../../src/shared/rpc';
   import Icon from '../../components/Icon.svelte';
   import IconButton from '../../components/IconButton.svelte';
   import LineChart, { type ChartSeries } from '../../components/LineChart.svelte';
@@ -99,7 +99,13 @@
     settings: undefined,
     status: undefined,
   });
-  const busy = { processes: false, settings: false, status: false };
+  const busy = { processes: false, status: false };
+  /** The scope being read, if one is: asking for it again would change nothing. */
+  let settingsReading: MonitorScope | undefined;
+  /** The scope the listed settings belong to. */
+  let settingsOf: MonitorScope | undefined;
+  /** Counts the reads of the settings: only the answer to the latest one is shown. */
+  let settingsTicket = 0;
   let stopping = $state(false);
 
   const features = $derived(page?.features);
@@ -135,13 +141,18 @@
     return error instanceof Error ? error.message : String(error);
   }
 
+  /** A read that may be repeated by the timer: silence from the server is said, not waited out. */
+  async function read<T>(answer: Promise<T>): Promise<T> {
+    return await answerWithin(answer, t('monitor.noAnswer', DEFAULT_RPC_TIMEOUT_MS / 1000));
+  }
+
   async function loadProcesses(): Promise<void> {
     if (busy.processes) {
       return;
     }
     busy.processes = true;
     try {
-      const answer = await rpc.request('processes', {});
+      const answer = await read(rpc.request('processes', {}));
       processes = answer.rows;
       processesAt = answer.at;
       errors.processes = undefined;
@@ -154,21 +165,33 @@
 
   async function loadSettings(next: MonitorScope): Promise<void> {
     scope = next;
-    if (busy.settings) {
+    if (settingsReading === next) {
       return;
     }
-    busy.settings = true;
+    settingsReading = next;
+    settingsTicket += 1;
+    const ticket = settingsTicket;
     try {
-      const answer = await rpc.request('settings', { scope: next });
-      if (next === scope) {
+      const answer = await read(rpc.request('settings', { scope: next }));
+      if (ticket === settingsTicket) {
         settings = answer.rows;
+        settingsOf = next;
         settingsLoaded = true;
+        errors.settings = undefined;
       }
-      errors.settings = undefined;
     } catch (error) {
-      errors.settings = failure(error);
+      if (ticket === settingsTicket) {
+        errors.settings = failure(error);
+        if (settingsOf !== next) {
+          // The rows of the other scope must not pass for the ones that could not be read.
+          settings = [];
+          settingsLoaded = false;
+        }
+      }
     } finally {
-      busy.settings = false;
+      if (ticket === settingsTicket) {
+        settingsReading = undefined;
+      }
     }
   }
 
@@ -178,7 +201,7 @@
     }
     busy.status = true;
     try {
-      const answer = await rpc.request('status', {});
+      const answer = await read(rpc.request('status', {}));
       status = answer.rows;
       summary = answer.summary;
       if (answer.summary.rate !== undefined) {

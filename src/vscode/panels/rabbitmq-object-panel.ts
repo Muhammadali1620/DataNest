@@ -3,6 +3,7 @@
 // or closing, and tells the tree when an object goes.
 
 import * as vscode from 'vscode';
+import type { Disposable } from '../../core/disposable';
 import type { Logger } from '../../core/logging/logger';
 import { changeVerdict, type WritePolicy } from '../../services/write-policy';
 import {
@@ -12,6 +13,7 @@ import {
 } from '../../shared/protocols/rabbitmq-object';
 import { RpcPeer } from '../../shared/rpc';
 import type { RabbitObjectModel } from './rabbitmq-object-model';
+import { followPolicy, type SettingsEvent } from './policy-follower';
 import { createWebviewAppPanel, webviewTransport } from './webview-panel';
 
 export interface RabbitObjectPanelDeps {
@@ -19,7 +21,9 @@ export interface RabbitObjectPanelDeps {
   readonly logger: Logger;
   readonly connectionId: string;
   readonly model: RabbitObjectModel;
+  /** The policy of the moment (`livePolicy`): the connection may be edited while this is open. */
   readonly policy: WritePolicy;
+  readonly onSettingsChange: SettingsEvent;
   /** Called after the object was deleted, so the tree can follow. */
   readonly onDeleted: (connectionId: string) => void;
 }
@@ -43,6 +47,7 @@ export class RabbitObjectPanel implements vscode.Disposable {
   private readonly log: Logger;
   private readonly aborts = new Set<AbortController>();
   private state: RabbitObjectState | undefined;
+  private readonly following: Disposable;
   private disposed = false;
 
   /** Opens the page of a queue or exchange, or brings its open page forward and reads it again. */
@@ -284,6 +289,11 @@ export class RabbitObjectPanel implements vscode.Disposable {
         this.rpc.emit('state', this.state);
       }
     });
+    this.following = followPolicy(deps.policy, deps.onSettingsChange, () => {
+      if (this.state !== undefined) {
+        this.push(deps.model.state());
+      }
+    });
     this.panel.onDidDispose(() => {
       this.dispose();
     });
@@ -294,6 +304,7 @@ export class RabbitObjectPanel implements vscode.Disposable {
       return;
     }
     this.disposed = true;
+    this.following.dispose();
     this.deps.model.stopLive();
     for (const abort of this.aborts) {
       abort.abort();

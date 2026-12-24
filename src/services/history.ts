@@ -128,6 +128,45 @@ export interface QueryHistoryDeps {
   readonly now?: () => number;
 }
 
+/** Errors kept by earlier versions may still quote a password. */
+function withoutSecrets(entry: HistoryEntry): HistoryEntry {
+  return entry.error === undefined ? entry : { ...entry, error: redactSecrets(entry.error) };
+}
+
+/** A shorter secret is masked only inside quotes: bare, it is part of too many words. */
+const MIN_BARE_SECRET = 4;
+
+/** Texts in quotes, a quote inside doubled. */
+const QUOTED = /'(?:[^']|'')*'|"(?:[^"]|"")*"/gu;
+
+/**
+ * A server quotes the statement in its error (`near 'IDENTIFIED BY 'x'' at line 1`), often
+ * cut short, so the masks for whole statements are not enough: whatever was masked in the
+ * statement is masked here too, the start of it included.
+ */
+export function redactError(error: string, original: string, redacted: string): string {
+  let text = redactSecrets(error);
+  for (const [literal] of original.matchAll(QUOTED)) {
+    const secret = literal.slice(1, -1);
+    if (secret === '' || redacted.includes(literal)) {
+      continue;
+    }
+    const quote = literal.slice(0, 1);
+    text = text.replaceAll(literal, `${quote}***${quote}`);
+    if (secret.length >= MIN_BARE_SECRET) {
+      text = text.replaceAll(secret, '***');
+    }
+    for (let length = secret.length - 1; length > 0; length -= 1) {
+      const start = literal.slice(0, length + 1);
+      if (text.includes(start)) {
+        text = text.replaceAll(start, `${quote}***`);
+        break;
+      }
+    }
+  }
+  return text;
+}
+
 export class QueryHistory implements HistoryRecorder {
   private items: HistoryEntry[];
   private nextId = 1;
@@ -161,7 +200,7 @@ export class QueryHistory implements HistoryRecorder {
     }
     this.seen = raw;
     try {
-      this.items = [...stateSchema.parse(raw).items];
+      this.items = stateSchema.parse(raw).items.map(withoutSecrets);
       return true;
     } catch (error) {
       this.logger.warn('The saved query history could not be read again', error);
@@ -240,7 +279,9 @@ export class QueryHistory implements HistoryRecorder {
       ok: record.error === undefined,
       ...(record.rows === undefined ? {} : { rows: record.rows }),
       ...(record.affected === undefined ? {} : { affected: record.affected }),
-      ...(record.error === undefined ? {} : { error: record.error.slice(0, MAX_ERROR_LENGTH) }),
+      ...(record.error === undefined
+        ? {}
+        : { error: redactError(record.error, original, sql).slice(0, MAX_ERROR_LENGTH) }),
       ...(redacted ? { redacted: true } : {}),
     };
     const last = this.items.at(-1);
@@ -320,7 +361,7 @@ export class QueryHistory implements HistoryRecorder {
       return [];
     }
     try {
-      return [...stateSchema.parse(raw).items];
+      return stateSchema.parse(raw).items.map(withoutSecrets);
     } catch (error) {
       // A damaged history is not worth refusing to start; it starts over.
       this.logger.warn('The saved query history is unreadable and was dropped', error);

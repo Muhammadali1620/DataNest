@@ -15,7 +15,8 @@ export interface RedisValue {
   readonly size?: number;
 }
 
-const STRICT = new TextDecoder('utf-8', { fatal: true });
+// A byte order mark is part of the value and must be written back with it.
+const STRICT = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 const ENCODER = new TextEncoder();
 
 function toHex(bytes: Uint8Array): string {

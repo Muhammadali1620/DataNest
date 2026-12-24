@@ -3,6 +3,51 @@
 All notable changes to this project are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versions follow [SemVer](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+
+- Table filter: the `WHERE` field offers columns, operators, values seen in the loaded rows, `AND` and `OR` while you type (`Ctrl+Space` brings the list back).
+- Table filter: the `WHERE` field forgives. Column names and commands may be in any case, a value of one word or a date may lack its quotes, `"text"` in double quotes is read as text, and a leading `WHERE` or a `;` at the end is dropped. Its example is made of the table's own columns.
+- Result grid: `Ctrl+click` (`Cmd+click`) adds a cell to the selection or takes it out, and a drag with `Ctrl` adds a block. Copy, Copy as, the totals, Set NULL, Fill and the row actions work on everything that is selected. A drag past the edge scrolls. Ctrl+C says how many cells were copied.
+
+### Changed
+
+- Table filter: when the server refuses a filter, its message is shown under the field and the rows stay, instead of an error in place of the whole table.
+- Result grid: a column is moved by dragging any part of its header (only on screen, the table does not change). Dragging was still off for those who had saved their view while it was off by default; it is on now, and the switch in View turns it off.
+- Result grid: `Ctrl+click` on a foreign key cell selects it like any other cell. The related row opens with `Alt+click`, `F12` or the arrow in the cell.
+- Export, All Rows: the rows are read on the editor's own connection, so what you export is what you queried. If the editor has since switched its database, schema or server, the export says so and stops.
+
+### Fixed
+
+- Result grid: dragging over cells selects the cells, not the text in them, and the separator between two headers can be caught on the line itself.
+- Menus, the View settings, the column filter and dialogs are always drawn above the page; they could end up under the filter fields and the rows.
+- An edited connection no longer keeps its open sessions on the old server, with the old login: they are reopened with the new settings. An editor with an open transaction asks first. Edits of rows read from the old server are not saved to the new one.
+- Pages of Redis, MongoDB, etcd, Kafka, RabbitMQ and ZooKeeper that are already open follow a connection that becomes read-only or production.
+- Cancel pressed while the connection is still being opened stops the statement; it used to run anyway.
+- Dumps, dialogs and long commands on the pages no longer "time out" after 30 seconds while they are still running; Cancel and Stop stay available.
+- etcd and ZooKeeper with Watch on: saving and refreshing take the new revision, and the ACL editor stays open while other things change.
+- Redis, etcd and ZooKeeper: text you are typing is no longer lost when you set a TTL, a lease or rename the key.
+- Kafka and RabbitMQ: the details show the payload of the message that is chosen, and a message whose hex is not valid can no longer be sent with an older content.
+- Connection form: a hidden port or proxy no longer blocks saving a MongoDB or Redis connection.
+- Server monitor: switching between session and global settings while they load shows the chosen ones.
+- Chart tooltips are not cut off at the right edge; the headers of Kafka, RabbitMQ, MongoDB and the compare pages fit a narrow column.
+- Query variables: a negative number after a minus (`10-:x`) no longer starts a comment that hides the rest of the line.
+- MySQL: `END$$` ends a statement when the delimiter is `$$`, as in phpMyAdmin exports.
+- ClickHouse: `USE` with a comment around it is noticed; the next statements ran in the old database.
+- SQLite table designer: a rebuild keeps the condition of partial indexes, and renaming a column no longer breaks triggers that name a column of the same name in another table.
+- SQL Server: applying a changed procedure, function or view keeps the permissions granted on it. PostgreSQL: applying a view keeps its options, such as `security_invoker`, and its definition shows them.
+- Oracle: `TIMESTAMP WITH LOCAL TIME ZONE` is shown with its zone and is no longer shifted when copied or dumped. Large numbers in `JSON` columns keep every digit, as do large integers in InfluxDB.
+- MongoDB: `ISODate("…")` without a zone is read as UTC, as in mongosh. Importing a collection of large documents no longer goes over the server's limit.
+- JSON export keeps every digit of the numbers inside JSON columns. Copying tables keeps the years 0001 to 0099. The data comparison script leaves out binary values too large to be read whole, with a comment, instead of writing them cut.
+- SQL dumps of SQL Server and Oracle carry on the identity numbering from where it stood, so the numbers of deleted rows are not given out again. Oracle keeps the step too.
+- Redis values that start with a byte order mark keep it on export and edit.
+- Open in terminal: a named instance of SQL Server is opened by its name, and ClickHouse behind a tunnel is no longer mixed up with a local server.
+
+### Security
+
+- Passwords in `CREATE USER … IDENTIFIED WITH … BY` are masked in the log and the history, and passwords quoted in a server's error message are masked in the history.
+
 ## [2.4.0] - 2026-12-22
 
 ### Added

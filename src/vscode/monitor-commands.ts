@@ -4,6 +4,7 @@ import * as vscode from 'vscode';
 import type { Logger } from '../core/logging/logger';
 import { ConnectionManager } from '../services/connection-manager';
 import type { ConnectionStore } from '../services/connection-store';
+import { livePolicy } from '../services/write-policy';
 import { isSqlDriver } from '../shared/connection';
 import { pickConnection } from './connection-pick';
 import { ServerMonitorModel } from './panels/server-monitor-model';
@@ -39,17 +40,22 @@ export function monitorCommandHandlers(deps: MonitorCommandDeps): {
     }
     const driver = await deps.manager.driverOf(connectionId);
     const owner = ConnectionManager.taskOwner(`monitor-${connectionId}`);
+    const policy = livePolicy(() => deps.store.get(connectionId));
     ServerMonitorPanel.show({
       extensionUri: deps.extensionUri,
       logger: deps.logger,
       connectionId,
       connectionName: config.name,
-      production: config.production === true,
+      get production() {
+        return policy.production;
+      },
       model: new ServerMonitorModel({
         connectionName: config.name,
         driver: config.driver,
         dialect: driver.dialect,
-        readOnly: config.readOnly === true,
+        get readOnly() {
+          return policy.readOnly;
+        },
         session: async () => await deps.manager.acquire(owner, { connectionId }),
       }),
       release: async () => {

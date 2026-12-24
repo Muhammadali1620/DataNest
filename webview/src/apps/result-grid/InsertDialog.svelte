@@ -5,6 +5,7 @@
   import type { Translate } from '../../lib/i18n';
   import type { ResultColumnInfo } from '../../../../src/shared/protocols/result-grid';
   import { controlFor, type EditColumn } from './edit-model';
+  import { topLayer } from '../../lib/top-layer';
 
   interface Props {
     /** Name of the table the row goes into, for the title. */
@@ -75,6 +76,7 @@
 </script>
 
 <div
+  use:topLayer
   class="modal-backdrop fade-in"
   role="presentation"
   onpointerdown={(event) => {

@@ -25,6 +25,7 @@ The grid is one stop of the `Tab` key. Inside it:
 |---|---|
 | Arrows, `Home`, `End`, `Page Up`, `Page Down` | Move; with `Ctrl` (`Cmd`) to the edge. |
 | `Shift` + a move | Extend the selection. |
+| `Ctrl+click`, `Cmd+click` | Add a cell to the selection, or take it out. |
 | `Ctrl+A` | Select everything. |
 | `Ctrl+C` | Copy the selection as TSV. |
 | `Enter`, `F2` | Edit the cell (`Enter` saves the edit, `Esc` drops it). |
@@ -36,7 +37,8 @@ The grid is one stop of the `Tab` key. Inside it:
 | `Shift+Alt+←`, `Shift+Alt+→` | Make that column narrower or wider. |
 | `F4` | Show the whole value of the cell. |
 | `Shift+F4` | Show the row as a form. |
-| `F12` | Open the row a foreign key cell points at. |
+| `F12`, `Alt+click` | Open the row a foreign key cell points at. |
+| `Alt+Shift+[`, `Alt+Shift+]` | Move the column left or right on screen. |
 
 **Screen readers** hear the grid named after its statement and the cell under the
 keyboard as it moves, with its column; new and deleted rows and unsaved changes are said

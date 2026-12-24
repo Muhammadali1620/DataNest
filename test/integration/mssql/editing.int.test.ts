@@ -220,7 +220,9 @@ describe('data on SQL Server', () => {
       expect(second.names).toEqual(['50%_off', 'Ünï']);
       // A table view keeps one result: opening the second page replaced the first, so the
       // one to reload is the current one.
-      expect(await viewer.reload(second.summary.id, { exactCount: true })).toBe(true);
+      expect(await viewer.reload(second.summary.id, { exactCount: true })).toEqual({
+        applied: true,
+      });
     });
 
     it('sorts on the server and pages through the sorted rows', async () => {

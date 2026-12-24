@@ -1,10 +1,31 @@
 import { describe, expect, it } from 'vitest';
 import {
   carrySequence,
+  indexCondition,
   readCreateText,
   sqliteDefault,
   wrapsWhole,
 } from '../../../../src/drivers/sqlite/create-text';
+
+describe('indexCondition', () => {
+  it('reads the condition of a partial index as it is written', () => {
+    expect(indexCondition('CREATE UNIQUE INDEX ux ON users(email) WHERE deleted = 0')).toBe(
+      'deleted = 0',
+    );
+    expect(
+      indexCondition(
+        "CREATE INDEX [where] ON t (lower(a), b DESC) -- WHERE no\n  where (a <> 'WHERE x') AND b IN (1, 2) ;\n",
+      ),
+    ).toBe("(a <> 'WHERE x') AND b IN (1, 2)");
+  });
+
+  it('finds none in an index over every row', () => {
+    for (const sql of ['CREATE INDEX i ON t (a)', 'CREATE INDEX "WHERE" ON t (a, (b))', '']) {
+      expect(indexCondition(sql)).toBeUndefined();
+    }
+    expect(indexCondition('CREATE INDEX i ON t (a) WHERE ')).toBeUndefined();
+  });
+});
 
 describe('readCreateText (V17.4)', () => {
   it('reads collations by column, whatever the quotes', () => {

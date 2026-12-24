@@ -138,6 +138,57 @@ describe('splitStatements', () => {
     });
   });
 
+  describe('MySQL delimiter written right after a word', () => {
+    it('ends a body at END$$, as the mysql client does', () => {
+      const script = [
+        'DELIMITER $$',
+        'CREATE PROCEDURE a() BEGIN SELECT 1; END$$',
+        'CREATE PROCEDURE b() BEGIN SELECT 2; END$$',
+        'DELIMITER ;',
+        'SELECT 3;',
+      ].join('\n');
+      expect(texts(script, 'mysql')).toEqual([
+        'CREATE PROCEDURE a() BEGIN SELECT 1; END',
+        'CREATE PROCEDURE b() BEGIN SELECT 2; END',
+        'SELECT 3',
+      ]);
+    });
+
+    it('gives each statement its place in the script', () => {
+      const script = 'DELIMITER $$\nDROP VIEW v$$\nSELECT 1$$';
+      for (const statement of splitStatements(script, 'mysql')) {
+        expect(script.slice(statement.start, statement.end)).toBe(statement.text);
+      }
+      expect(texts(script, 'mysql')).toEqual(['DROP VIEW v', 'SELECT 1']);
+    });
+
+    it('goes on in the same word when text follows at once', () => {
+      expect(texts('DELIMITER $$\nEND$$SELECT a$$DROP b$$', 'mysql')).toEqual([
+        'END',
+        'SELECT a',
+        'DROP b',
+      ]);
+    });
+
+    it('knows a delimiter that is only partly made of letters of a name', () => {
+      expect(texts('DELIMITER $;\nEND$;\nSELECT 1$;', 'mysql')).toEqual(['END', 'SELECT 1']);
+    });
+
+    it('leaves $$ alone in strings, comments and quoted names, and with the usual delimiter', () => {
+      expect(texts("DELIMITER $$\nSELECT 'a$$b', `c$$d` /* e$$f */$$", 'mysql')).toEqual([
+        "SELECT 'a$$b', `c$$d` /* e$$f */",
+      ]);
+      expect(texts('SELECT a$$b; SELECT 2', 'mysql')).toEqual(['SELECT a$$b', 'SELECT 2']);
+    });
+
+    it('takes a delimiter of letters only as a word of its own', () => {
+      expect(texts('DELIMITER GO\nSELECT CATEGORY, GOAL\nGO\nSELECT 2 GO', 'mysql')).toEqual([
+        'SELECT CATEGORY, GOAL',
+        'SELECT 2',
+      ]);
+    });
+  });
+
   describe('SQLite trigger bodies', () => {
     const trigger = [
       'CREATE TRIGGER t AFTER INSERT ON x BEGIN',
@@ -218,7 +269,10 @@ describe('splitScript', () => {
       'SELECT 1;\nDELIMITER $$\nCREATE PROCEDURE p() BEGIN SELECT 1; END$$\n',
       'mysql',
     );
-    expect(split.pieces.map((piece) => piece.delimiter)).toEqual([';', '$$']);
+    expect(split.pieces.map((piece) => [piece.text, piece.delimiter])).toEqual([
+      ['SELECT 1', ';'],
+      ['CREATE PROCEDURE p() BEGIN SELECT 1; END', '$$'],
+    ]);
     expect(split.delimiter).toBe('$$');
   });
 

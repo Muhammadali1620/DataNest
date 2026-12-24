@@ -391,3 +391,15 @@ describe('ManagedSession', () => {
     });
   });
 });
+
+describe('isBusy', () => {
+  it('is true from the first row asked for until the statement ends', async () => {
+    const inner = new FakeSession({ id: 'c', name: 'c', driver: 'mysql' });
+    const session = new ManagedSession(inner, { onLinkLost: () => undefined });
+    expect(session.isBusy).toBe(false);
+    for await (const _event of session.execute('SELECT 1')) {
+      expect(session.isBusy).toBe(true);
+    }
+    expect(session.isBusy).toBe(false);
+  });
+});

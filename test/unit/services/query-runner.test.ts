@@ -6,7 +6,7 @@ import { ConnectionManager } from '../../../src/services/connection-manager';
 import { ConnectionStore } from '../../../src/services/connection-store';
 import { MetadataCache } from '../../../src/services/metadata-cache';
 import { QueryRunner, type RunRequest } from '../../../src/services/query-runner';
-import { ResultStore } from '../../../src/services/result-store';
+import { type ResultOrigin, ResultStore } from '../../../src/services/result-store';
 import type { ConnectionConfig } from '../../../src/shared/connection';
 import { FakeDriverProvider } from '../../helpers/fake-driver';
 import { FakeMemento, FakeSecretStorage, RecordingLogger } from '../../helpers/fakes';
@@ -383,6 +383,71 @@ describe('QueryRunner', () => {
       expect(drivers.driver('mysql').lastSession?.executed).toEqual(['SELECT 1']);
     });
 
+    it('runs nothing when chosen while the connection is still being opened', async () => {
+      const driver = drivers.driver('mysql');
+      const openSession = driver.openSession.bind(driver);
+      let connect: () => void = () => undefined;
+      const slow = new Promise<void>((resolve) => {
+        connect = resolve;
+      });
+      driver.openSession = async (config) => {
+        await slow;
+        return await openSession(config);
+      };
+      const running = runner.run(request('DELETE FROM orders; SELECT 1'));
+      await until(() => runner.isRunning(DOC));
+      await runner.cancel(DOC);
+      connect();
+      const outcome = await running;
+      expect(outcome).toMatchObject({ cancelled: true, skipped: 1 });
+      expect(outcome.results[0]?.error?.code).toBe('cancelled');
+      expect(driver.lastSession?.executed).toEqual([]);
+      // The session is fine and serves the next run.
+      expect((await runner.run(request('SELECT 1'))).results[0]?.error).toBeUndefined();
+      expect(driver.sessions).toHaveLength(1);
+    });
+
+    it('runs nothing when chosen while the transaction is being opened', async () => {
+      const driver = drivers.driver('mysql');
+      driver.tracksTransactions = true;
+      driver.holdExecute = true;
+      const running = runner.run({ ...request('DELETE FROM orders'), manualCommit: true });
+      await until(() => driver.lastSession?.executed.length === 1);
+      const session = driver.lastSession;
+      if (session !== undefined) {
+        // The cancel comes too late for BEGIN.
+        session.failOnCancel = false;
+      }
+      await runner.cancel(DOC);
+      driver.releaseExecute();
+      expect((await running).results[0]?.error?.code).toBe('cancelled');
+      expect(session?.executed).toEqual(['BEGIN']);
+    });
+
+    it('starts no exclusive work either', async () => {
+      const driver = drivers.driver('mysql');
+      const openSession = driver.openSession.bind(driver);
+      let connect: () => void = () => undefined;
+      driver.openSession = async (config) => {
+        await new Promise<void>((resolve) => {
+          connect = resolve;
+        });
+        return await openSession(config);
+      };
+      let worked = false;
+      const work = runner.exclusive(DOC, { connectionId: connection.id }, () => {
+        worked = true;
+        return Promise.resolve();
+      });
+      await until(() => driver.opened.length === 0 && runner.isRunning(DOC));
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      await runner.cancel(DOC);
+      connect();
+      await expect(work).rejects.toMatchObject({ code: 'cancelled' });
+      expect(worked).toBe(false);
+      expect(runner.isRunning(DOC)).toBe(false);
+    });
+
     it('is a no-op for an editor that is not running anything', async () => {
       await expect(runner.cancel(DOC)).resolves.toBeUndefined();
     });
@@ -398,6 +463,80 @@ describe('QueryRunner', () => {
       await expect(runner.cancel(DOC)).resolves.toBeUndefined();
       drivers.driver('mysql').releaseExecute();
       expect((await running).cancelled).toBe(true);
+    });
+  });
+
+  describe('a connection edited while statements run', () => {
+    it('finishes the run on the server it began on, then moves', async () => {
+      const driver = drivers.driver('mysql');
+      driver.holdExecute = true;
+      const running = runner.run(request('INSERT INTO a VALUES (1); INSERT INTO b VALUES (2)'));
+      await until(() => driver.lastSession?.executed.length === 1);
+      await store.update(connection.id, { name: 'Local', driver: 'mysql', host: 'new' });
+      driver.releaseExecute();
+      await running;
+      expect(driver.sessions).toHaveLength(1);
+      expect(driver.sessions[0]?.executed).toHaveLength(2);
+      await runner.run(request('SELECT 1'));
+      expect(driver.opened.at(-1)?.host).toBe('new');
+    });
+  });
+
+  describe('work on the session a result came from', () => {
+    const originOf = async (sql: string): Promise<ResultOrigin> => {
+      const origin = (await runner.run(request(sql))).results.at(-1)?.origin;
+      if (origin === undefined) {
+        throw new Error('The result has no origin');
+      }
+      return origin;
+    };
+    const again = async (origin: ResultOrigin) =>
+      await runner.onSameSession(DOC, origin, () => Promise.resolve('done'));
+
+    it('is done while the session stands where it stood', async () => {
+      const plain = await originOf('SELECT 1');
+      expect(await again(plain)).toBe('done');
+      await runner.run(request('INSERT INTO t VALUES (1)'));
+      expect(await again(plain)).toBe('done');
+      const moved = await originOf('USE archive; SELECT 1');
+      expect(await again(moved)).toBe('done');
+      await expect(again(plain)).rejects.toMatchObject({ code: 'unsupported' });
+    });
+
+    it('is refused on a new session when the old one had been moved', async () => {
+      const plain = await originOf('SELECT 1');
+      const moved = await originOf('USE archive; SELECT 1');
+      await manager.disconnect(connection.id);
+      await expect(again(moved)).rejects.toMatchObject({ code: 'unsupported' });
+      expect(await again(plain)).toBe('done');
+    });
+
+    it('counts a failed USE as well: half of a batch may have run', async () => {
+      const plain = await originOf('SELECT 1');
+      const session = drivers.driver('mysql').lastSession;
+      if (session !== undefined) {
+        session.failExecuteWhen = (sql) => sql.startsWith('USE');
+      }
+      await runner.run(request('USE nowhere'));
+      await expect(again(plain)).rejects.toMatchObject({ code: 'unsupported' });
+    });
+
+    it('is refused once the transaction that held a SET is over', async () => {
+      drivers.driver('mysql').tracksTransactions = true;
+      const origin = await originOf('BEGIN; SET @x = 1; SELECT 1');
+      expect(await again(origin)).toBe('done');
+      await runner.run(request('COMMIT'));
+      await expect(again(origin)).rejects.toMatchObject({ code: 'unsupported' });
+    });
+
+    it('is refused when the result came from another server', async () => {
+      const origin = await originOf('SELECT 1');
+      await expect(again({ ...origin, server: 'elsewhere' })).rejects.toMatchObject({
+        code: 'unsupported',
+      });
+      const owner = ConnectionManager.editorOwner(DOC);
+      const server = manager.serverOf(owner);
+      expect(await again({ target: origin.target, owner, server: server ?? '' })).toBe('done');
     });
   });
 

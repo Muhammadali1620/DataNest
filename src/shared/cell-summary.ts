@@ -2,6 +2,7 @@
 // their sum, average, smallest and largest. Integers and decimals add up exactly, as
 // scaled big integers — a column of `DECIMAL(20,2)` must not come out as 0.30000000004.
 
+import type { CellBlock } from './cell-block';
 import { type CellValue, isTaggedValue } from './cell-value';
 
 export interface CellSummary {
@@ -114,15 +115,13 @@ function approximateText(number: number): string {
 const SUMMARY_STEP = 1024;
 
 /**
- * Sums up the cells of `columns` in rows `top`..`bottom`, reading rows a batch at a time
+ * Sums up the cells of the blocks (which must not overlap), reading rows a batch at a time
  * through `read` (which returns fewer rows at the end). Yields between batches, so a
  * caller can pause; undefined when `read` says the rows are gone.
  */
 export function* summarySteps(
   read: (offset: number, count: number) => readonly (readonly CellValue[])[] | undefined,
-  top: number,
-  bottom: number,
-  columns: readonly number[],
+  blocks: readonly CellBlock[],
 ): Generator<void, CellSummary | undefined, void> {
   let cells = 0;
   let values = 0;
@@ -132,55 +131,57 @@ export function* summarySteps(
   let inexact = false;
   let min: { exact?: Exact; approximate: number } | undefined;
   let max: { exact?: Exact; approximate: number } | undefined;
-  for (let offset = top; offset <= bottom; offset += SUMMARY_STEP) {
-    const rows = read(offset, Math.min(SUMMARY_STEP, bottom - offset + 1));
-    if (rows === undefined) {
-      return undefined;
-    }
-    for (const row of rows) {
-      for (const column of columns) {
-        cells++;
-        const cell = row[column] ?? null;
-        if (cell === null) {
-          continue;
-        }
-        values++;
-        const number = numberOf(cell);
-        if (number === undefined) {
-          continue;
-        }
-        numbers++;
-        approximateSum += number.approximate;
-        if (number.exact === undefined) {
-          inexact = true;
-        } else if (exactSum !== undefined) {
-          exactSum = add(exactSum, number.exact);
-          if (exactSum.scale > MAX_SCALE) {
-            exactSum = undefined;
+  for (const { top, bottom, columns } of blocks) {
+    for (let offset = top; offset <= bottom; offset += SUMMARY_STEP) {
+      const rows = read(offset, Math.min(SUMMARY_STEP, bottom - offset + 1));
+      if (rows === undefined) {
+        return undefined;
+      }
+      for (const row of rows) {
+        for (const column of columns) {
+          cells++;
+          const cell = row[column] ?? null;
+          if (cell === null) {
+            continue;
+          }
+          values++;
+          const number = numberOf(cell);
+          if (number === undefined) {
+            continue;
+          }
+          numbers++;
+          approximateSum += number.approximate;
+          if (number.exact === undefined) {
+            inexact = true;
+          } else if (exactSum !== undefined) {
+            exactSum = add(exactSum, number.exact);
+            if (exactSum.scale > MAX_SCALE) {
+              exactSum = undefined;
+            }
+          }
+          const smaller =
+            min === undefined ||
+            (number.exact !== undefined && min.exact !== undefined
+              ? compare(number.exact, min.exact) < 0
+              : number.approximate < min.approximate);
+          if (smaller) {
+            min = number;
+          }
+          const larger =
+            max === undefined ||
+            (number.exact !== undefined && max.exact !== undefined
+              ? compare(number.exact, max.exact) > 0
+              : number.approximate > max.approximate);
+          if (larger) {
+            max = number;
           }
         }
-        const smaller =
-          min === undefined ||
-          (number.exact !== undefined && min.exact !== undefined
-            ? compare(number.exact, min.exact) < 0
-            : number.approximate < min.approximate);
-        if (smaller) {
-          min = number;
-        }
-        const larger =
-          max === undefined ||
-          (number.exact !== undefined && max.exact !== undefined
-            ? compare(number.exact, max.exact) > 0
-            : number.approximate > max.approximate);
-        if (larger) {
-          max = number;
-        }
       }
+      if (rows.length < Math.min(SUMMARY_STEP, bottom - offset + 1)) {
+        break;
+      }
+      yield;
     }
-    if (rows.length < Math.min(SUMMARY_STEP, bottom - offset + 1)) {
-      break;
-    }
-    yield;
   }
   const base = { cells, values, numbers };
   if (numbers === 0 || min === undefined || max === undefined) {

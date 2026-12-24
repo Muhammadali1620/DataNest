@@ -63,3 +63,12 @@ describe('sameValue', () => {
     expect(sameValue({ text: 'a' }, { text: 'b' })).toBe(false);
   });
 });
+
+describe('a byte order mark', () => {
+  it('is part of the value and is written back with it', () => {
+    const bytes = Uint8Array.of(0xef, 0xbb, 0xbf, 0x68, 0x69);
+    const value = redisValueOf(bytes);
+    expect(value).toEqual({ text: '\uFEFFhi' });
+    expect(redisValueBytes(value)).toEqual(bytes);
+  });
+});

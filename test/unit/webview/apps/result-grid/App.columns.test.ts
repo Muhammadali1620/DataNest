@@ -1,4 +1,4 @@
-import { createEvent, fireEvent, render, screen, waitFor } from '@testing-library/svelte';
+import { createEvent, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   resultGridProtocol,
@@ -419,8 +419,29 @@ async function over(target: HTMLElement, right: boolean): Promise<void> {
 describe('result grid column order (V13.5)', () => {
   it('lets the headers be dragged without asking first', async () => {
     await open();
-    expect(grab(0).getAttribute('draggable')).toBe('true');
-    expect(grab(0).classList.contains('draggable')).toBe(true);
+    expect(header(0).getAttribute('draggable')).toBe('true');
+    expect(header(0).classList.contains('draggable')).toBe(true);
+  });
+
+  it('leaves a drag that began on the separator to the resize', async () => {
+    await open();
+    const grip = within(header(1)).getByRole('separator');
+    await fireEvent.pointerDown(grip, { clientX: 100, pointerId: 1 });
+    // `false`: the drag was refused.
+    expect(await fireEvent.dragStart(grip)).toBe(false);
+    expect(header(1).classList.contains('dragged')).toBe(false);
+    await fireEvent.pointerUp(grip, { pointerId: 1 });
+    expect(await fireEvent.dragStart(header(1))).toBe(true);
+    expect(header(1).classList.contains('dragged')).toBe(true);
+  });
+
+  it('turns dragging on for a view saved while it was off by default', async () => {
+    window.localStorage.setItem(
+      'datanest.grid.view',
+      JSON.stringify({ fontSize: 13, draggableColumns: false }),
+    );
+    await open();
+    expect(header(0).getAttribute('draggable')).toBe('true');
   });
 
   it('drops a column before the one under the left half of the pointer', async () => {
@@ -528,7 +549,7 @@ describe('result grid column order (V13.5)', () => {
     await fireEvent.click(screen.getByTestId('view-toggle'));
     await fireEvent.click(screen.getByRole('checkbox', { name: /Drag columns by the header/u }));
     await fireEvent.click(screen.getByRole('button', { name: 'Close' }));
-    expect(grab(0).getAttribute('draggable')).toBe('false');
+    expect(header(0).getAttribute('draggable')).toBe('false');
     await fireEvent.pointerDown(cell(0, 0), { button: 0 });
     await fireEvent.keyDown(screen.getByTestId('grid'), {
       code: 'BracketRight',

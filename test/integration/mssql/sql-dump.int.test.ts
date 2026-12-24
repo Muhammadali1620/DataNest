@@ -159,13 +159,16 @@ describe('dumps of SQL Server', () => {
       await expect(
         runAll(session, 'INSERT INTO order_items VALUES (3, 1, 0, 1)'),
       ).rejects.toMatchObject({ code: 'constraint' });
-      // Identity numbering goes on after the copied ids.
+      // Identity numbering goes on from where the source stands, deleted rows included (V18.5).
+      const [last] = await use(undefined, async (source) =>
+        firstColumn(await runAll(source, "SELECT CAST(IDENT_CURRENT('dbo.customers') AS int)")),
+      );
       await runAll(session, "INSERT INTO customers (email) VALUES (N'new@example.com')");
       expect(
         firstColumn(
           await runAll(session, "SELECT id FROM customers WHERE email = N'new@example.com'"),
         ),
-      ).toEqual([6]);
+      ).toEqual([Number(last) + 1]);
       const description = await session.metadata.describeTable({
         schema: 'dbo',
         name: 'customers',
@@ -342,5 +345,86 @@ describe('dumps of what a plain table is not (V17.4)', () => {
     expect((await shape(RESTORE)).filter((row) => row.startsWith('["people"'))).toEqual(
       (await shape(SOURCE)).filter((row) => row.startsWith('["people"')),
     );
+  }, 60_000);
+});
+
+describe('identity numbers in a dump (V18.5)', () => {
+  const SOURCE_TABLES = ['id_gone', 'id_empty', 'id_new', 'id_step'];
+  const RESTORED = 'datanest_identity';
+
+  /** Runs statements one by one in a database. */
+  const all = async (
+    database: string | undefined,
+    statements: readonly string[],
+  ): Promise<void> => {
+    await use(database, async (session) => {
+      for (const statement of statements) {
+        await runAll(session, statement);
+      }
+    });
+  };
+  const dropTables = SOURCE_TABLES.map((table) => `DROP TABLE IF EXISTS dbo.${table}`);
+
+  beforeAll(async () => {
+    await all('master', [`DROP DATABASE IF EXISTS ${RESTORED}`, `CREATE DATABASE ${RESTORED}`]);
+    await all(undefined, [
+      ...dropTables,
+      'CREATE TABLE dbo.id_gone (id int IDENTITY(1,1) PRIMARY KEY, note varchar(10))',
+      'CREATE TABLE dbo.id_empty (id bigint IDENTITY(5,5) PRIMARY KEY, note varchar(10))',
+      'CREATE TABLE dbo.id_new (id int IDENTITY(7,1) PRIMARY KEY, note varchar(10))',
+      'CREATE TABLE dbo.id_step (id decimal(9,0) IDENTITY(-1,-3) PRIMARY KEY, note varchar(10))',
+      "INSERT INTO dbo.id_gone (note) VALUES ('a'), ('b'), ('c')",
+      'DELETE FROM dbo.id_gone WHERE id > 1',
+      "INSERT INTO dbo.id_empty (note) VALUES ('a'), ('b')",
+      'DELETE FROM dbo.id_empty',
+      "INSERT INTO dbo.id_step (note) VALUES ('a'), ('b')",
+    ]);
+  });
+
+  afterAll(async () => {
+    await all(undefined, dropTables);
+    await all('master', [
+      `ALTER DATABASE ${RESTORED} SET SINGLE_USER WITH ROLLBACK IMMEDIATE`,
+      `DROP DATABASE IF EXISTS ${RESTORED}`,
+    ]);
+  });
+
+  /** The number the next row of each table gets. */
+  const next = async (): Promise<Record<string, unknown>> =>
+    await use(RESTORED, async (session) => {
+      const found: Record<string, unknown> = {};
+      for (const table of SOURCE_TABLES) {
+        const inserted = await runAll(
+          session,
+          `INSERT INTO dbo.${table} (note) OUTPUT CAST(inserted.id AS varchar(40)) VALUES ('next')`,
+        );
+        found[table] = inserted.rows[0]?.[0];
+      }
+      return found;
+    });
+
+  const load = async (script: string): Promise<void> => {
+    const report = await new ScriptRunner({
+      manager: manager(),
+      logger: new RecordingLogger(),
+    }).run({
+      target: { connectionId: 'c', database: RESTORED },
+      chunks: parts(script),
+      continueOnError: false,
+    });
+    expect(report.stoppedAt, JSON.stringify(report.stoppedAt)).toBeUndefined();
+  };
+
+  it('never gives a deleted number out again, in new tables and in used ones', async () => {
+    const wanted = { id_gone: '4', id_empty: '15', id_new: '7', id_step: '-7' };
+    await load(await dump('dbo', { only: SOURCE_TABLES }));
+    expect(await next()).toEqual(wanted);
+    // Rows alone, into tables that had rows before.
+    await all(
+      RESTORED,
+      SOURCE_TABLES.map((table) => `DELETE FROM dbo.${table}`),
+    );
+    await load(await dump('dbo', { only: SOURCE_TABLES, content: 'data', dropFirst: false }));
+    expect(await next()).toEqual({ ...wanted, id_new: '8' });
   }, 60_000);
 });

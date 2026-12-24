@@ -16,7 +16,7 @@
   import ValueEditor from '../redis-key/ValueEditor.svelte';
   import AdminView from './AdminView.svelte';
   import ClusterView from './ClusterView.svelte';
-  import { cellText } from '../redis-key/key-view';
+  import { cellText, sameBytes } from '../redis-key/key-view';
   import { displayName, parseHeaders, sharePercent, stateTone } from './object-view';
 
   interface Props {
@@ -34,6 +34,8 @@
   let count = $state(10);
   let seeded = false;
   let selected = $state<number | undefined>(undefined);
+  /** Bumped when another message takes the selected place, so its payload is shown anew. */
+  let detailVersion = $state(0);
 
   // The form that publishes a message.
   let publishing = $state(false);
@@ -42,6 +44,8 @@
   let persistent = $state(true);
   let sendHeaders = $state('');
   let payload = $state<RedisValue>({ text: '' });
+  /** What is typed as the payload does not parse as hex: `payload` is older than the box. */
+  let payloadBroken = $state(false);
   /** Bumped to make the editor start again from an empty payload. */
   let payloadVersion = $state(0);
 
@@ -70,6 +74,7 @@
 
   onMount(() => {
     const subscription = rpc.on('state', (next) => {
+      const before = chosen?.payload;
       object = next;
       if (!seeded) {
         seeded = true;
@@ -77,6 +82,9 @@
       }
       if (selected !== undefined && selected >= next.messages.length) {
         selected = undefined;
+      }
+      if (selected !== undefined && !sameBytes(before, next.messages[selected]?.payload)) {
+        detailVersion += 1;
       }
     });
     rpc.emit('ready', {});
@@ -106,6 +114,9 @@
   }
 
   function publish(): void {
+    if (payloadBroken) {
+      return;
+    }
     void run(
       () =>
         rpc.request('publish', {
@@ -223,6 +234,8 @@
             disabled={busy}
             onclick={() => {
               publishing = !publishing;
+              // The box starts again from the last payload that parsed.
+              payloadBroken = false;
             }}><Icon name="send" />{t('rabbit.publish')}</button
           >
         {/if}
@@ -520,6 +533,7 @@
               {t}
               rows={6}
               onchange={(next: RedisValue | undefined) => {
+                payloadBroken = next === undefined;
                 if (next !== undefined) {
                   payload = next;
                 }
@@ -531,7 +545,7 @@
             <textarea class="control mono" rows="2" bind:value={sendHeaders} placeholder="trace-id: 42" aria-label={t('rabbit.headers')} spellcheck="false"></textarea>
           </label>
           <div class="actions">
-            <button type="button" class="button" disabled={busy} onclick={publish}
+            <button type="button" class="button" disabled={busy || payloadBroken} onclick={publish}
               ><Icon name="send" />{t('rabbit.publishNow')}</button
             >
           </div>
@@ -589,7 +603,7 @@
             </section>
           {/if}
           {#if chosen !== undefined}
-            {#key selected}
+            {#key `${String(selected)}:${detailVersion}`}
               <section class="block detail" data-testid="detail">
                 <h2 class="section"><Icon name="eye" tone="blue" />{t('rabbit.messageTitle', (selected ?? 0) + 1)}</h2>
                 <ValueEditor value={chosen.payload} label={t('rabbit.payload')} {t} readonly rows={8} onchange={() => undefined} />
@@ -634,7 +648,8 @@
 
 
   .top-text {
-    flex: 1;
+    /* Room for a queue's name: with less, the buttons go to a row of their own. */
+    flex: 1 1 200px;
     min-width: 0;
   }
 

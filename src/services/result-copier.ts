@@ -1,6 +1,7 @@
 // Reads the cells a "Copy as" names out of the result store and renders them. The
 // clipboard itself belongs to the editor integration, so this returns the text.
 
+import { type CellBlock, pickedCells, rowsCovered } from '../shared/cell-block';
 import type { CopyError, CopyFormat } from '../shared/copy-format';
 import { MAX_COPY_ROWS } from '../shared/copy-format';
 import type { ConnectionManager } from './connection-manager';
@@ -15,6 +16,8 @@ export interface CopyRequest {
   readonly bottom?: number | undefined;
   /** The result columns to copy, in order; all of them when absent. */
   readonly columns?: readonly number[] | undefined;
+  /** The cells to copy when they are not one rectangle; `columns` then gives their order. */
+  readonly blocks?: readonly CellBlock[] | undefined;
 }
 
 export type CopyReply =
@@ -51,12 +54,22 @@ export class ResultCopier {
     if (total === 0) {
       return { ok: false, error: 'no-rows' };
     }
-    if (bottom - top + 1 > MAX_COPY_ROWS) {
+    const blocks = request.blocks?.map((block) => ({
+      ...block,
+      bottom: Math.min(block.bottom, total - 1),
+    }));
+    if ((blocks === undefined ? bottom - top + 1 : rowsCovered(blocks)) > MAX_COPY_ROWS) {
       return { ok: false, error: 'too-many-rows' };
     }
+    const picked = blocks === undefined ? undefined : pickedCells(blocks);
     // The window carries unsaved edits, so what is copied is what the grid shows.
-    const window = this.deps.results.window(request.resultId, top, bottom - top + 1);
-    if (window === undefined || window.rows.length === 0) {
+    const rows =
+      picked === undefined
+        ? this.deps.results.window(request.resultId, top, bottom - top + 1)?.rows
+        : picked.rows.map(
+            (row) => this.deps.results.window(request.resultId, row, 1)?.rows[0] ?? [],
+          );
+    if (rows === undefined || rows.length === 0) {
       return { ok: false, error: 'no-rows' };
     }
     const dialect =
@@ -66,13 +79,14 @@ export class ResultCopier {
     const outcome = copyAs({
       format: request.format,
       columns: summary.columns,
-      rows: window.rows,
+      rows,
       selected,
+      cells: picked?.cells,
       dialect,
       edit: summary.edit,
     });
     return outcome.ok
-      ? { ok: true, text: outcome.text, rows: window.rows.length }
+      ? { ok: true, text: outcome.text, rows: rows.length }
       : { ok: false, error: outcome.error };
   }
 }

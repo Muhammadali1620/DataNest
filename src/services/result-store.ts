@@ -11,6 +11,7 @@ import { type SortDirection, sortRows, sortRowsPaused } from '../shared/cell-com
 import { type PauseOptions, runStepsPaused } from '../shared/merge-sort';
 import type { TableFilter } from '../shared/table-filter';
 import { findRowsPaused, type SearchHits } from '../shared/cell-search';
+import type { CellBlock } from '../shared/cell-block';
 import { type CellSummary, summarySteps } from '../shared/cell-summary';
 import {
   type CellChange,
@@ -96,6 +97,12 @@ export interface ResultOrigin {
   readonly target: SessionTarget;
   /** The `ConnectionManager` owner key of the session that ran the statement. */
   readonly owner: string;
+  /** Which server that session talked to, as `ConnectionManager.serverOf` names it. */
+  readonly server?: string;
+  /** Where the session stood after its `USE` and the like (see session-places.ts). */
+  readonly place?: number;
+  /** The statement ran inside a transaction the user had open. */
+  readonly inTransaction?: boolean;
 }
 
 /** A result with its rows; only the store sees this whole object. */
@@ -197,6 +204,8 @@ export const MAX_KEPT_CELLS = 20_000_000;
 export interface ResultStoreOptions {
   /** Cells kept across all results; `MAX_KEPT_CELLS` by default. */
   readonly maxCells?: number;
+  /** Which server an owner's session talks to; kept with every result that session read. */
+  readonly serverOf?: (owner: string) => string | undefined;
   /** How a long sort or search lets the host breathe; tests make it deterministic. */
   readonly sortPause?: PauseOptions;
 }
@@ -214,6 +223,7 @@ export class ResultStore {
   private readonly listeners = new Set<(documentUri: string) => void>();
   private readonly maxCells: number;
   private readonly sortPause: PauseOptions | undefined;
+  private readonly serverOf: (owner: string) => string | undefined;
   /** Which result took the place of a replaced one, so a page can follow its active tab. */
   private readonly successors = new Map<string, string>();
   /** Results whose edits are being saved right now. */
@@ -223,6 +233,7 @@ export class ResultStore {
   constructor(options: ResultStoreOptions = {}) {
     this.maxCells = options.maxCells ?? MAX_KEPT_CELLS;
     this.sortPause = options.sortPause;
+    this.serverOf = options.serverOf ?? (() => undefined);
   }
 
   get size(): number {
@@ -255,7 +266,7 @@ export class ResultStore {
       ...(result.filter === undefined ? {} : { filter: result.filter }),
       ...(result.sort === undefined ? {} : { sort: result.sort }),
       ...(result.edit === undefined ? {} : { edit: result.edit }),
-      ...(result.origin === undefined ? {} : { origin: result.origin }),
+      ...(result.origin === undefined ? {} : { origin: this.placed(result.origin) }),
     };
     this.results.set(id, stored);
     const ids = this.byDocument.get(result.documentUri) ?? [];
@@ -270,6 +281,12 @@ export class ResultStore {
       }
     }
     return summaryOf(stored);
+  }
+
+  /** The origin with the server its rows were read from, for a save that comes later. */
+  private placed(origin: ResultOrigin): ResultOrigin {
+    const server = origin.server ?? this.serverOf(origin.owner);
+    return server === undefined ? origin : { ...origin, server };
   }
 
   /**
@@ -757,18 +774,14 @@ export class ResultStore {
   }
 
   /**
-   * The totals of a rectangle of cells as shown — pending changes and new rows included
+   * The totals of blocks of cells (which must not overlap) as shown — pending changes and new rows included
    * (V10.2.4). Worked out in slices like a search; a newer summary of the same result,
    * a sort, an edit or fresh rows end this one early, and give undefined.
    */
-  async summarize(
-    id: string,
-    top: number,
-    bottom: number,
-    columns: readonly number[],
-  ): Promise<CellSummary | undefined> {
+  async summarize(id: string, blocks: readonly CellBlock[]): Promise<CellSummary | undefined> {
     const stored = this.results.get(id);
-    if (stored === undefined || bottom < top) {
+    const wanted = blocks.filter((block) => block.bottom >= block.top);
+    if (stored === undefined || wanted.length === 0) {
       return undefined;
     }
     const ticket = ++stored.summaryTicket;
@@ -779,12 +792,13 @@ export class ResultStore {
       stored.summaryTicket !== ticket ||
       stored.rows !== rows ||
       stored.pending.revision !== revision;
-    const valid = columns.filter((column) => column >= 0 && column < stored.columns.length);
     const steps = summarySteps(
       (offset, count) => (stale() ? undefined : this.window(id, offset, count)?.rows),
-      Math.max(0, top),
-      bottom,
-      valid,
+      wanted.map((block) => ({
+        top: Math.max(0, block.top),
+        bottom: block.bottom,
+        columns: block.columns.filter((column) => column >= 0 && column < stored.columns.length),
+      })),
     );
     const summary = await runStepsPaused(steps, this.sortPause);
     return summary === undefined || stale() ? undefined : summary;

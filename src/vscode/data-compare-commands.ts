@@ -20,7 +20,7 @@ import { isTreeNode, tableRefOf } from './tree/nodes';
 export interface DataCompareCommandDeps {
   readonly extensionUri: vscode.Uri;
   readonly store: ConnectionStore;
-  readonly manager: Pick<ConnectionManager, 'driverOf' | 'connect' | 'acquire' | 'release'>;
+  readonly manager: Pick<ConnectionManager, 'driverOf' | 'connect' | 'acquire' | 'release' | 'pin'>;
   readonly cache: MetadataCache;
   readonly openEditor: (
     binding: { connectionId: string; database?: string },
@@ -47,14 +47,22 @@ export function dataCompareCommandHandlers(deps: DataCompareCommandDeps): {
     const name = deps.store.get(connectionId)?.name ?? connectionId;
     const target =
       table.database === undefined ? { connectionId } : { connectionId, database: table.database };
+    // The target is read twice; both times must be the same server, edited meanwhile or not.
+    let unpin: (() => void) | undefined;
     return {
       label: tableLabel(name, table),
       table,
       dialect: driver.dialect,
       driver: driver.id,
       structure: await metadata.describeTable(table),
-      session: async () => await deps.manager.acquire(owner, target),
+      session: async () => {
+        const session = await deps.manager.acquire(owner, target);
+        unpin ??= deps.manager.pin(owner);
+        return session;
+      },
       release: async () => {
+        unpin?.();
+        unpin = undefined;
         await deps.manager.release(owner);
       },
     };

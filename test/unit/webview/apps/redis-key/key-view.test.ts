@@ -9,6 +9,7 @@ import {
   itemKey,
   parseTtlSeconds,
   prettyJson,
+  sameBytes,
   saveRequest,
   shownText,
   typedValue,
@@ -163,5 +164,16 @@ describe('deleteRequest / itemKey', () => {
       itemKey({ field: text('f'), value: text('w') }),
     );
     expect(itemKey({ value: { text: 'a', hex: '00' } })).not.toBe(itemKey({ value: text('a') }));
+  });
+});
+
+describe('sameBytes', () => {
+  it('compares values by their bytes, hex apart from text', () => {
+    expect(sameBytes({ text: 'a' }, { text: 'a' })).toBe(true);
+    expect(sameBytes({ text: 'a' }, { text: 'b' })).toBe(false);
+    expect(sameBytes({ text: '', hex: 'ff' }, { text: '\\xff', hex: 'ff' })).toBe(true);
+    expect(sameBytes({ text: '', hex: 'ff' }, { text: '' })).toBe(false);
+    // The text "ff" is not the byte 0xff.
+    expect(sameBytes({ text: 'ff' }, { text: '', hex: 'ff' })).toBe(false);
   });
 });

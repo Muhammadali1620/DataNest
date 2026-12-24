@@ -57,6 +57,9 @@ async function open(
     if (answer instanceof Error) {
       throw answer;
     }
+    if (typeof answer === 'function') {
+      return (answer as (params: unknown) => unknown)(params) as never;
+    }
     return (answer ?? fallback) as never;
   };
   host.handle('refresh', reply('refresh', {}));
@@ -182,15 +185,6 @@ describe('etcd key page: saving', () => {
       expect(sent(opened, 'save')).toHaveLength(1);
     });
     expect(sent(opened, 'save')[0]).toMatchObject({ value: { hex: 'ff00' } });
-  });
-
-  it('takes the server value when a fresh state arrives without a conflict', async () => {
-    const opened = await open(state());
-    await fireEvent.input(screen.getByLabelText('Value'), { target: { value: 'my draft' } });
-    opened.host.emit('state', state({ value: { text: 'server value' }, modRevision: '13' }));
-    await waitFor(() => {
-      expect(screen.getByLabelText<HTMLTextAreaElement>('Value').value).toBe('server value');
-    });
   });
 });
 
@@ -561,5 +555,166 @@ describe('etcd key page: the look (V13.37)', () => {
     await open(state());
     const tile = document.querySelector('.top-icon.tile.plain');
     expect(tile?.querySelector('[data-driver="etcd"] svg')).not.toBeNull();
+  });
+});
+
+describe('etcd key page: an unsaved text (V18)', () => {
+  const box = () => screen.getByLabelText<HTMLTextAreaElement>('Value');
+  const type = async (value: string) => {
+    await fireEvent.input(box(), { target: { value } });
+  };
+  const save = () => screen.getByRole<HTMLButtonElement>('button', { name: 'Save' });
+
+  it.each([false, true])(
+    'is gone once it is saved, and the next save goes from there (watching: %s)',
+    async (watching) => {
+      let next = '13';
+      const opened = await open(state({ watching }), 'en', {
+        save: (params: { value: { text: string } }) => {
+          opened.host.emit('state', state({ watching, value: params.value, modRevision: next }));
+          return { saved: true };
+        },
+      });
+      await type('one');
+      await fireEvent.click(save());
+      await waitFor(() => {
+        expect(save().disabled).toBe(true);
+      });
+      expect(box().value).toBe('one');
+      expect(screen.queryByTestId('stale')).toBeNull();
+      next = '14';
+      await type('two');
+      expect(screen.queryByTestId('stale')).toBeNull();
+      await fireEvent.click(save());
+      await waitFor(() => {
+        expect(sent(opened, 'save')).toEqual([
+          { value: { text: 'one' }, modRevision: '12' },
+          { value: { text: 'two' }, modRevision: '13' },
+        ]);
+      });
+    },
+  );
+
+  it('keeps what is typed while a save is on its way', async () => {
+    let answer: () => void = () => undefined;
+    const opened = await open(state(), 'en', {
+      save: async () =>
+        await new Promise((resolve) => {
+          answer = () => {
+            opened.host.emit('state', state({ value: { text: 'one' }, modRevision: '13' }));
+            resolve({ saved: true });
+          };
+        }),
+    });
+    await type('one');
+    await fireEvent.click(save());
+    await flush();
+    await type('one and more');
+    answer();
+    await waitFor(() => {
+      expect(save().disabled).toBe(false);
+    });
+    expect(box().value).toBe('one and more');
+    // The new modRevision is the user's own: no warning, and the next save starts from it.
+    expect(screen.queryByTestId('stale')).toBeNull();
+    await fireEvent.click(save());
+    await flush();
+    expect(sent(opened, 'save')[1]).toEqual({ value: { text: 'one and more' }, modRevision: '13' });
+  });
+
+  it.each([false, true])(
+    'gives way to the server when the user reads again (watching: %s)',
+    async (watching) => {
+      const opened = await open(state({ watching }), 'en', {
+        refresh: () => {
+          opened.host.emit(
+            'state',
+            state({ watching, value: { text: 'theirs' }, modRevision: '13' }),
+          );
+          return {};
+        },
+      });
+      await type('my draft');
+      await fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+      await waitFor(() => {
+        expect(box().value).toBe('theirs');
+      });
+      expect(screen.queryByTestId('stale')).toBeNull();
+      expect(save().disabled).toBe(true);
+    },
+  );
+
+  it('gives way to the server from the conflict as well', async () => {
+    const opened = await open(state(), 'en', {
+      save: () => {
+        opened.host.emit(
+          'state',
+          state({ value: { text: 'theirs' }, modRevision: '13', conflict: true }),
+        );
+        return { saved: false };
+      },
+      refresh: () => {
+        opened.host.emit('state', state({ value: { text: 'theirs' }, modRevision: '13' }));
+        return {};
+      },
+    });
+    await type('my draft');
+    await fireEvent.click(save());
+    await screen.findByTestId('conflict');
+    expect(box().value).toBe('my draft');
+    await fireEvent.click(screen.getByRole('button', { name: 'Load the server value' }));
+    await waitFor(() => {
+      expect(box().value).toBe('theirs');
+    });
+    expect(screen.queryByTestId('conflict')).toBeNull();
+  });
+
+  it('stays through a new lease, without a warning', async () => {
+    const opened = await open(state());
+    await type('my draft');
+    opened.host.emit(
+      'state',
+      state({ lease: { id: '5', ttl: 60, grantedTtl: 60 }, modRevision: '13' }),
+    );
+    await flush();
+    expect(box().value).toBe('my draft');
+    expect(screen.queryByTestId('stale')).toBeNull();
+    await fireEvent.click(save());
+    await flush();
+    expect(sent(opened, 'save')).toEqual([{ value: { text: 'my draft' }, modRevision: '13' }]);
+  });
+
+  it('stays, with a warning, when the value changed meanwhile without a watch', async () => {
+    const opened = await open(state());
+    await type('my draft');
+    opened.host.emit('state', state({ value: { text: 'theirs' }, modRevision: '13' }));
+    expect((await screen.findByTestId('stale')).textContent).toContain('revision 13');
+    expect(box().value).toBe('my draft');
+  });
+
+  it('stays when its hex is not finished yet, which cannot be saved', async () => {
+    const opened = await open(state({ value: { text: '', hex: 'ff' } }));
+    await type('ff 0');
+    expect(save().disabled).toBe(true);
+    opened.host.emit('state', state({ value: { text: '', hex: 'ff' } }));
+    await flush();
+    expect(box().value).toBe('ff 0');
+  });
+
+  it('is not kept for a new one after the user deleted it', async () => {
+    const opened = await open(state(), 'en', {
+      deleteKey: () => {
+        opened.host.emit('state', state({ exists: false, value: undefined, modRevision: '0' }));
+        return { deleted: true };
+      },
+    });
+    await type('my draft');
+    await fireEvent.click(screen.getByRole('button', { name: 'Delete key' }));
+    await screen.findByTestId('gone');
+    expect(screen.queryByTestId('stale')).toBeNull();
+    await flush();
+    await fireEvent.click(screen.getByRole('button', { name: 'Create the key' }));
+    await flush();
+    expect(sent(opened, 'save')).toEqual([{ value: { text: '' }, modRevision: '0' }]);
   });
 });

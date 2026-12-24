@@ -700,3 +700,10 @@ describe('restoreKeys', () => {
     await expect(restore(target, file)).rejects.toThrow('link lost');
   });
 });
+
+describe('a value that starts with a byte order mark', () => {
+  it('comes back from the file with it', () => {
+    const bytes = new Uint8Array([0xef, 0xbb, 0xbf, 0x68, 0x69]);
+    expect(decodeBytes(JSON.parse(JSON.stringify(encodeBytes(bytes))))).toEqual(bytes);
+  });
+});

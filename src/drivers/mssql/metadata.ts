@@ -28,6 +28,7 @@ import {
 import { readMssqlDefinition } from './definitions';
 import {
   readMssqlRowsPlan,
+  readMssqlIdentityPositions,
   readMssqlSequencePositions,
   readMssqlTableDump,
   readMssqlTypeDumps,
@@ -273,9 +274,12 @@ export class MssqlMetadata implements MetadataReader {
   }
 
   async sequencePositions(
-    _tables: readonly TableRef[],
+    tables: readonly TableRef[],
     sequences: readonly ObjectRef[],
   ): Promise<string[]> {
-    return await readMssqlSequencePositions(this.read, sequences);
+    return [
+      ...(await readMssqlIdentityPositions(this.read, tables)),
+      ...(await readMssqlSequencePositions(this.read, sequences)),
+    ];
   }
 }

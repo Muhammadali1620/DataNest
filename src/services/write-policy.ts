@@ -26,6 +26,31 @@ export function policyOf(config: ConnectionConfig | undefined): WritePolicy {
   };
 }
 
+/**
+ * The policy as the connection is set right now, for a page that stays open: read-only
+ * switched on in the settings counts for its next change, not for the next page. A
+ * connection that is gone keeps the last policy it had, rather than none at all.
+ */
+export function livePolicy(config: () => ConnectionConfig | undefined): WritePolicy {
+  let last = policyOf(config());
+  const now = (): WritePolicy => {
+    const current = config();
+    last = current === undefined ? last : policyOf(current);
+    return last;
+  };
+  return {
+    get name() {
+      return now().name;
+    },
+    get production() {
+      return now().production;
+    },
+    get readOnly() {
+      return now().readOnly;
+    },
+  };
+}
+
 /** What to do with a run: go ahead, ask first (and about what), or refuse (and why). */
 export type RunVerdict =
   | { readonly kind: 'allow' }

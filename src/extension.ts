@@ -23,6 +23,7 @@ import { type PageActions, registerCommands } from './vscode/commands';
 import { createOutputLogger } from './vscode/logging';
 import { QueryRunner } from './services/query-runner';
 import { policyOf } from './services/write-policy';
+import { StaleSessions } from './services/stale-sessions';
 import { StreamExporter } from './services/stream-export';
 import { exportCommandHandlers } from './vscode/export-commands';
 import { projectQueryHandlers, workspaceProjectQueryFiles } from './vscode/project-query-commands';
@@ -197,7 +198,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<DataNe
     limit: () => readHistoryLimit(),
     nameOf: (connectionId) => store.get(connectionId)?.name,
   });
-  const results = new ResultStore();
+  const results = new ResultStore({ serverOf: (owner) => manager.serverOf(owner) });
   const runner = new QueryRunner({
     history,
     manager,
@@ -277,6 +278,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<DataNe
     manager,
     tables,
     exporter: new StreamExporter({ manager, logger }),
+    runner,
     logger,
   });
   const exportResult = exports.exportResult;
@@ -453,6 +455,39 @@ export async function activate(context: vscode.ExtensionContext): Promise<DataNe
     settings: createZookeeperSettings(),
     logger,
   });
+  // Before the tree, which reads again on every change of the list: by then an edited
+  // connection has nothing left of its old server.
+  context.subscriptions.push(
+    new StaleSessions({
+      store,
+      manager,
+      confirm: async (connectionId, open) => {
+        const disconnect = vscode.l10n.t('Disconnect');
+        const choice = await vscode.window.showWarningMessage(
+          vscode.l10n.t(
+            'The settings of "{0}" have changed, and {1} editor(s) have an open transaction on the old connection. Disconnect them?',
+            store.get(connectionId)?.name ?? connectionId,
+            open,
+          ),
+          {
+            modal: true,
+            detail: vscode.l10n.t(
+              'The server rolls back every change that was not committed. If you cancel, these editors stay on the old connection until their transaction ends.',
+            ),
+          },
+          disconnect,
+        );
+        return choice === disconnect;
+      },
+      onChanged: (connectionId) => {
+        cache.invalidate(connectionId);
+        redisKeys.reset(connectionId);
+        etcdKeys.reset(connectionId);
+        zookeeperNodes.reset(connectionId);
+      },
+      logger,
+    }),
+  );
   // Saved queries are plain files, kept in the extension's global storage (V11.12).
   const savedQueries = new SavedQueryStore(join(context.globalStorageUri.fsPath, 'queries'));
   const versionMemory = new VersionMemory(context.globalState);

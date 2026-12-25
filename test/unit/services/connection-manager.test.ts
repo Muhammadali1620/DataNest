@@ -46,6 +46,16 @@ describe('ConnectionManager', () => {
     );
   });
 
+  it('tells whether an owner stands at a target, opening nothing (V19.1)', async () => {
+    const target = { connectionId: mysql.id };
+    expect(manager.holds('editor:a', target)).toBe(false);
+    await manager.acquire('editor:a', target);
+    expect(manager.holds('editor:a', target)).toBe(true);
+    expect(manager.holds('editor:a', { ...target, database: 'other' })).toBe(false);
+    expect(manager.holds('editor:b', target)).toBe(false);
+    expect(drivers.driver('mysql').sessions).toHaveLength(1);
+  });
+
   describe('disabled connections (V13.1)', () => {
     it('refuses every kind of session and opens nothing', async () => {
       await store.setDisabled(mysql.id, true);

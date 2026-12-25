@@ -27,6 +27,15 @@ describe('callSnippet', () => {
       'COALESCE(${1:value}, ${2:fallback})',
     );
     expect(callSnippet({ name: 'NOW', args: [] })).toBe('NOW()');
+    // PostgreSQL and Oracle refuse parentheses after these.
+    for (const [driver, name] of [
+      ['postgres', 'CURRENT_DATE'],
+      ['oracle', 'SYSDATE'],
+      ['oracle', 'SYSTIMESTAMP'],
+    ] as const) {
+      const found = functionsOf(driver).find((fn) => fn.name === name);
+      expect(found === undefined ? '' : callSnippet(found)).toBe(name);
+    }
   });
 });
 

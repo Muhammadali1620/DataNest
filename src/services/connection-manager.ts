@@ -269,6 +269,12 @@ export class ConnectionManager implements Disposable {
       .map(([owner]) => owner);
   }
 
+  /** True when the owner's session stands at this very target, so `acquire` parts with nothing. */
+  holds(owner: string, target: SessionTarget): boolean {
+    const held = this.holders.get(owner);
+    return held !== undefined && sameTarget(held.target, target);
+  }
+
   /** The live SQL session of an owner, or undefined when it holds none. */
   sessionOf(owner: string): Session | undefined {
     const held = this.holders.get(owner);

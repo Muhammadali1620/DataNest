@@ -21,6 +21,8 @@ export type CompletionKind =
   | 'table'
   /** A column name is expected (SELECT, WHERE, ON, SET, …). */
   | 'column'
+  /** A table was just named (`FROM t |`): the next clause goes here, not one more table. */
+  | 'clause'
   /** Anything goes: keywords first, then tables. */
   | 'any';
 
@@ -52,6 +54,15 @@ const COLUMN_CLAUSES = new Set([
   'USING',
   'RETURNING',
 ]);
+
+/** Words after a table clause that a table name still follows: `FROM ONLY t`, `IF EXISTS t`. */
+const BEFORE_TABLE = new Set(['ONLY', 'LATERAL', 'EXISTS', 'APPLY', 'IGNORE', 'LOW_PRIORITY']);
+
+/** Functions with a FROM of their own: `EXTRACT(year FROM created)` names no table. */
+const FROM_INSIDE = new Set(['EXTRACT', 'SUBSTRING', 'TRIM', 'OVERLAY']);
+
+/** Words before UPDATE that make it no clause: `FOR UPDATE`, `DO UPDATE`, `ON DUPLICATE KEY UPDATE`. */
+const NOT_UPDATE = new Set(['FOR', 'DO', 'KEY']);
 
 /** Words that are never an alias, so `FROM t WHERE` does not read as alias `WHERE`. */
 const NOT_ALIASES = new Set([
@@ -148,7 +159,9 @@ export function completionContextAt(
     clause === undefined
       ? 'any'
       : TABLE_CLAUSES.has(clause)
-        ? 'table'
+        ? isTableNamed(sql, previous)
+          ? 'clause'
+          : 'table'
         : COLUMN_CLAUSES.has(clause)
           ? 'column'
           : 'any';
@@ -209,6 +222,18 @@ function lastSignificantBefore(tokens: readonly Token[], offset: number): Token 
   return found;
 }
 
+/** True when the table a clause asks for is already there: `FROM t |`, `FROM (SELECT 1) |`. */
+function isTableNamed(text: string, previous: Token | undefined): boolean {
+  if (previous === undefined) {
+    return false;
+  }
+  if (previous.kind === 'word') {
+    const word = textOf(text, previous).toUpperCase();
+    return !TABLE_CLAUSES.has(word) && !BEFORE_TABLE.has(word);
+  }
+  return previous.kind !== 'punctuation' || textOf(text, previous) === ')';
+}
+
 /** The name before a dot, with quotes removed. */
 function qualifierBefore(text: string, tokens: readonly Token[], dot: Token): string | undefined {
   const before = lastSignificantBefore(tokens, dot.start);
@@ -258,25 +283,39 @@ export function unquote(name: string): string {
  */
 export function tableMentions(text: string, tokens?: readonly Token[]): TableMention[] {
   const list = tokens ?? tokenize(text);
-  const significant = list.filter((token) => !isTrivia(token));
-  const mentions: TableMention[] = [];
-  for (const [index, token] of significant.entries()) {
-    if (token.kind !== 'word') {
-      continue;
-    }
-    if (!TABLE_CLAUSES.has(textOf(text, token).toUpperCase())) {
+  return placedMentions(
+    text,
+    list.filter((token) => !isTrivia(token)),
+  ).map(({ mention }) => mention);
+}
+
+/** A mention and where it stands among the significant tokens. */
+export interface PlacedMention {
+  readonly mention: TableMention;
+  /** The token of the table's own name, after any schema. */
+  readonly name: Token;
+  /** Indexes of the first token of the mention and of the one after it, alias included. */
+  readonly from: number;
+  readonly to: number;
+}
+
+/** The mentions of `tableMentions` with their places; `tokens` hold no spaces or comments. */
+export function placedMentions(text: string, tokens: readonly Token[]): PlacedMention[] {
+  const mentions: PlacedMention[] = [];
+  for (const [index, token] of tokens.entries()) {
+    if (token.kind !== 'word' || !startsTables(text, tokens, index)) {
       continue;
     }
     let position = index + 1;
     // A clause may list several tables: `FROM a, b AS c`.
     for (;;) {
-      const parsed = readName(text, significant, position);
+      const parsed = readName(text, tokens, position);
       if (parsed === undefined) {
         break;
       }
-      mentions.push(parsed.mention);
-      position = parsed.next;
-      const separator = significant[position];
+      mentions.push(parsed);
+      position = parsed.to;
+      const separator = tokens[position];
       if (separator && textOf(text, separator) === ',') {
         position += 1;
         continue;
@@ -287,14 +326,41 @@ export function tableMentions(text: string, tokens?: readonly Token[]): TableMen
   return mentions;
 }
 
-interface ParsedName {
-  readonly mention: TableMention;
-  readonly next: number;
+/** True for a word that opens a list of tables, not one that only looks like it. */
+function startsTables(text: string, tokens: readonly Token[], index: number): boolean {
+  const at = (position: number): string => {
+    const token = tokens[position];
+    return token === undefined ? '' : textOf(text, token).toUpperCase();
+  };
+  const word = at(index);
+  if (word === 'UPDATE') {
+    return !NOT_UPDATE.has(at(index - 1));
+  }
+  if (word !== 'FROM') {
+    return TABLE_CLAUSES.has(word);
+  }
+  if (at(index - 1) === 'DISTINCT') {
+    // `a IS DISTINCT FROM b` compares two values.
+    return false;
+  }
+  let depth = 0;
+  for (let position = index - 1; position >= 0; position--) {
+    const other = at(position);
+    if (other === ')') {
+      depth += 1;
+    } else if (other === '(') {
+      if (depth === 0) {
+        return !FROM_INSIDE.has(at(position - 1));
+      }
+      depth -= 1;
+    }
+  }
+  return true;
 }
 
 /** `name`, `schema.name`, `db.schema.name`, each part optionally quoted, plus an alias. */
-function readName(text: string, tokens: readonly Token[], from: number): ParsedName | undefined {
-  const parts: string[] = [];
+function readName(text: string, tokens: readonly Token[], from: number): PlacedMention | undefined {
+  const parts: Token[] = [];
   let position = from;
   for (;;) {
     const token = tokens[position];
@@ -305,7 +371,7 @@ function readName(text: string, tokens: readonly Token[], from: number): ParsedN
       // `FROM WHERE` is nonsense; treat it as no table at all.
       return undefined;
     }
-    parts.push(unquote(textOf(text, token)));
+    parts.push(token);
     position += 1;
     const dot = tokens[position];
     if (dot && textOf(text, dot) === '.') {
@@ -314,19 +380,24 @@ function readName(text: string, tokens: readonly Token[], from: number): ParsedN
     }
     break;
   }
-  if (parts.length === 0) {
+  const own = parts.at(-1);
+  if (own === undefined) {
     return undefined;
   }
-  const name = parts[parts.length - 1] ?? '';
-  const mention: TableMention = {
-    name,
-    ...(parts.length >= 2 ? { schema: parts[parts.length - 2] } : {}),
-    ...(parts.length >= 3 ? { database: parts[parts.length - 3] } : {}),
-  };
+  const [schema, database] = [parts.at(-2), parts.at(-3)].map((part) =>
+    part === undefined ? undefined : unquote(textOf(text, part)),
+  );
   const alias = readAlias(text, tokens, position);
   return {
-    mention: alias === undefined ? mention : { ...mention, alias: alias.name },
-    next: alias === undefined ? position : alias.next,
+    mention: {
+      name: unquote(textOf(text, own)),
+      ...(schema === undefined ? {} : { schema }),
+      ...(database === undefined ? {} : { database }),
+      ...(alias === undefined ? {} : { alias: alias.name }),
+    },
+    name: own,
+    from,
+    to: alias === undefined ? position : alias.next,
   };
 }
 

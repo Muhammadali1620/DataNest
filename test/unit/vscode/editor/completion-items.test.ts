@@ -72,6 +72,15 @@ describe('completionEntries', () => {
     expect(labels(entries, 'view')).toEqual(['order_totals']);
   });
 
+  it('offers clauses, not more tables, once the table is named (V19.1)', async () => {
+    const entries = await at('SELECT * FROM orders |');
+    expect(labels(entries, 'keyword')).toEqual(expect.arrayContaining(['WHERE', 'ORDER BY']));
+    expect(new Set(entries.map((entry) => entry.kind))).toEqual(new Set(['keyword']));
+    // `wh` and `o` mean WHERE and ORDER BY there, not WHEN and OFFSET.
+    const sorted = [...entries].sort((a, b) => (a.sortText < b.sortText ? -1 : 1));
+    expect(sorted.slice(0, 2).map((entry) => entry.label)).toEqual(['WHERE', 'ORDER BY']);
+  });
+
   it('offers snippets only at the start of a statement', async () => {
     expect(labels(await at('SELECT 1; |'), 'snippet')).toContain('ins');
     expect(labels(await at('SELECT 1 |'), 'snippet')).toEqual([]);

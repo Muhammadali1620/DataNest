@@ -6,7 +6,7 @@ import { defineConfig } from 'vitest/config';
 
 /** Executing statements, editing rows, dumps and files: what must never lose its tests. */
 const CRITICAL_PATHS = `{${[
-  'src/core/sql/{split,script-reader,variables,where-text}.ts',
+  'src/core/sql/{split,script-reader,variables,where-text,name-case}.ts',
   'src/shared/{merge-sort,cell-search,cell-input}.ts',
   'src/services/{query-runner,result-store,connection-manager,managed-session,transactions,manual-commit,safe-mode,write-policy,session-setup,query-variables}.ts',
   'src/services/{connection-link,stale-sessions,session-places}.ts',

@@ -10,6 +10,7 @@ import type { RowAction } from '../../../../src/shared/row-action';
     type ResultGridState,
     type ResultTab,
     type SelectionTotals,
+    type SqlHints,
   } from '../../../../src/shared/protocols/result-grid';
 
   /** How long the selection must stay still before its totals are asked for. */
@@ -1068,6 +1069,18 @@ import type { RowAction } from '../../../../src/shared/row-action';
     }
   }
 
+  /** Suggestions for the SQL line; without an answer it simply offers nothing. */
+  async function sqlHints(sql: string, offset: number): Promise<SqlHints | undefined> {
+    const tab = activeTab;
+    try {
+      return tab === undefined
+        ? undefined
+        : await rpc.request('sqlHints', { resultId: tab.id, sql, offset });
+    } catch {
+      return undefined;
+    }
+  }
+
   /** Reading again runs the statement again, so one that may change data is left alone. */
   function canRefresh(tab: ResultTab | undefined): boolean {
     return tab !== undefined && tab.error === undefined && tab.changesData !== true;
@@ -1335,6 +1348,7 @@ import type { RowAction } from '../../../../src/shared/row-action';
           statement={activeTab.statement}
           running={gridState.running}
           onRun={runSql}
+          hintsFor={sqlHints}
           modifier={RUN_MODIFIER}
           {t}
         />

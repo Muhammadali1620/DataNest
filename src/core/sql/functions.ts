@@ -7,11 +7,15 @@ export interface SqlFunction {
   readonly name: string;
   /** Argument names, shown as placeholders: `COALESCE(value, fallback)`. */
   readonly args: readonly string[];
+  /** Written without parentheses: `CURRENT_DATE()` is a syntax error in PostgreSQL. */
+  readonly bare?: true;
 }
 
 function fn(name: string, ...args: string[]): SqlFunction {
   return { name, args };
 }
+
+const bare = (name: string): SqlFunction => ({ name, args: [], bare: true });
 
 /** LENGTH and SUBSTR are spelled LEN and SUBSTRING in SQL Server. */
 const LENGTH_SUBSTR: readonly SqlFunction[] = [
@@ -200,7 +204,7 @@ const OWN: Readonly<Record<Exclude<SqlDriverId, 'libsql'>, readonly SqlFunction[
   postgres: [
     ...LENGTH_SUBSTR,
     fn('NOW'),
-    fn('CURRENT_DATE'),
+    bare('CURRENT_DATE'),
     fn('DATE_TRUNC', 'unit', 'timestamp'),
     fn('EXTRACT', 'field FROM source'),
     fn('TO_CHAR', 'value', 'format'),
@@ -281,8 +285,8 @@ const OWN: Readonly<Record<Exclude<SqlDriverId, 'libsql'>, readonly SqlFunction[
   ],
   oracle: [
     ...LENGTH_SUBSTR,
-    fn('SYSDATE'),
-    fn('SYSTIMESTAMP'),
+    bare('SYSDATE'),
+    bare('SYSTIMESTAMP'),
     fn('TO_CHAR', 'value', 'format'),
     fn('TO_DATE', 'text', "'YYYY-MM-DD'"),
     fn('TO_TIMESTAMP', 'text', 'format'),
@@ -319,6 +323,9 @@ export function functionsOf(driver?: DriverId): readonly SqlFunction[] {
 
 /** `COALESCE(${1:value}, ${2:fallback})`: a call with tab stops for its arguments. */
 export function callSnippet(fn: SqlFunction): string {
+  if (fn.bare === true) {
+    return fn.name;
+  }
   const args = fn.args.map((arg, index) => `\${${index + 1}:${arg}}`).join(', ');
   return `${fn.name}(${args})`;
 }

@@ -94,6 +94,16 @@ and filters built from the cell's value; right-click inside any text box for cut
 select all, undo and redo. The value dialog colours JSON and XML/SVG and closes `{ [ ( < " '`
 as you type, like an editor.
 
+## The SQL line
+
+The line above the grid shows the statement that ran; edit it and press `Ctrl+Enter`. While you
+type it suggests what a SQL file would: tables, columns, functions, keywords. `Ctrl+Space`
+shows the list, `Enter` or `Tab` takes the marked entry, `Esc` closes it.
+Names may be typed in any case: `select * from users where fullname = 'Ann'` runs as
+`select * from "Users" where "fullName" = 'Ann'` where the server tells case apart. Only a name
+it would refuse is changed, and only when one table or column can be meant; the line then shows
+what ran. `datanest.completion.enabled` turns the suggestions off here too.
+
 ## Editing many cells
 
 An edit goes to every selected cell. **Delete** (or **Set NULL** and **Set empty string** in the

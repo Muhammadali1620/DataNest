@@ -2,7 +2,9 @@
   import { untrack } from 'svelte';
   import Icon from '../../components/Icon.svelte';
   import IconButton from '../../components/IconButton.svelte';
+  import type { SqlHints } from '../../../../src/shared/protocols/result-grid';
   import type { Translate } from '../../lib/i18n';
+  import SqlInput from './SqlInput.svelte';
 
   interface Props {
     /** The statement that produced the result on screen. */
@@ -11,12 +13,14 @@
     running: boolean;
     /** Runs the text; resolves to the server's message when it failed. */
     onRun: (sql: string) => Promise<string | undefined>;
+    /** What a SQL file would suggest at an offset of the text. */
+    hintsFor: (sql: string, offset: number) => Promise<SqlHints | undefined>;
     /** The Run key's modifier as the user's keyboard labels it, for the tooltip. */
     modifier: string;
     t: Translate;
   }
 
-  const { statement, running, onRun, modifier, t }: Props = $props();
+  const { statement, running, onRun, hintsFor, modifier, t }: Props = $props();
 
   // The bar is created afresh for every result (a keyed block in the parent), so the
   // draft starts from the statement once and is never re-derived while the user types.
@@ -35,28 +39,23 @@
     problem = await onRun(draft);
     busy = false;
   }
-
-  function onKey(event: KeyboardEvent): void {
-    if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) {
-      event.preventDefault();
-      void run();
-    }
-  }
 </script>
 
 <div class="sqlbar" data-testid="sql-bar">
   <div class="field-box" class:failed={problem !== undefined}>
     <span class="sql-icon"><Icon name="code" size={14} /></span>
-    <textarea
-      class="sql"
+    <SqlInput
+      value={draft}
+      onChange={(text: string) => {
+        draft = text;
+      }}
       rows={lines}
-      spellcheck="false"
-      aria-label={t('sql.label')}
-      placeholder={t('sql.placeholder')}
-      bind:value={draft}
-      onkeydown={onKey}
-      data-testid="sql-input"
-    ></textarea>
+      {hintsFor}
+      onRun={() => {
+        void run();
+      }}
+      {t}
+    />
     {#if changed}
       <IconButton
         icon="discard"
@@ -115,20 +114,6 @@
     display: inline-flex;
     padding-top: 7px;
     color: var(--dn-success);
-  }
-
-  .sql {
-    flex: 1;
-    min-width: 0;
-    padding: 4px 0;
-    color: var(--vscode-input-foreground);
-    background: transparent;
-    border: none;
-    outline: none;
-    font-family: var(--dn-mono);
-    font-size: 13px;
-    line-height: 20px;
-    resize: none;
   }
 
   .problem {

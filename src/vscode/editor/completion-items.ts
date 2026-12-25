@@ -76,13 +76,11 @@ export async function completionEntries(input: CompletionInput): Promise<Complet
     // A function comes as a call with its arguments, so the bare keyword is not repeated.
     const names = new Set(functions.map((fn) => fn.name));
     entries.push(
-      ...keywordsOf(driver)
-        .filter((word) => !names.has(word))
-        .map((word) => ({ label: word, kind: 'keyword' as const, sortText: `9_${word}` })),
+      ...keywordEntries(keywordsOf(driver).filter((word) => !names.has(word))),
       ...functions.map((fn) => ({
         label: fn.name,
         kind: 'function' as const,
-        detail: `${fn.name}(${fn.args.join(', ')})`,
+        detail: fn.bare === true ? fn.name : `${fn.name}(${fn.args.join(', ')})`,
         insertText: callSnippet(fn),
         snippet: true,
         sortText: `6_${fn.name}`,
@@ -144,8 +142,39 @@ export async function completionEntries(input: CompletionInput): Promise<Complet
     case 'any':
       entries.push(...(await resolver.tables()));
       break;
+    case 'clause':
+      entries.push(
+        ...keywordEntries(keywordsOf(driver)).map((entry) => {
+          const place = CLAUSES.indexOf(entry.label);
+          return place === -1
+            ? entry
+            : { ...entry, sortText: `4_${String(place).padStart(2, '0')}` };
+        }),
+      );
+      break;
   }
   return entries;
+}
+
+/** What usually follows a table, most wanted first: `wh` means WHERE there, not WHEN. */
+const CLAUSES: readonly string[] = [
+  'WHERE',
+  'ORDER BY',
+  'LIMIT',
+  'GROUP BY',
+  'JOIN',
+  'LEFT JOIN',
+  'INNER JOIN',
+  'SET',
+  'VALUES',
+  'ON',
+  'AS',
+  'OFFSET',
+  'HAVING',
+];
+
+function keywordEntries(words: readonly string[]): CompletionEntry[] {
+  return words.map((word) => ({ label: word, kind: 'keyword', sortText: `9_${word}` }));
 }
 
 /** Looks up tables and columns, answering derived tables from the statement itself. */

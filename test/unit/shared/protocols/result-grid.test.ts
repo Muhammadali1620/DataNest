@@ -205,6 +205,7 @@ describe('protocol shape', () => {
       'saveValue',
       'search',
       'sort',
+      'sqlHints',
       'summarize',
     ]);
     expect(Object.keys(resultGridProtocol.host.events).sort()).toEqual([

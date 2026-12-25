@@ -24,6 +24,23 @@ describe('completionContextAt', () => {
       expect(at('INSERT INTO |').kind).toBe('table');
     });
 
+    it('expects the next clause once the table is named (V19.1)', () => {
+      for (const text of [
+        'SELECT * FROM t |',
+        'SELECT * FROM "packs" wh| LIMIT 20',
+        'SELECT * FROM t a |',
+        'SELECT * FROM (SELECT 1 FROM t) |',
+        'SELECT * FROM t LIMIT 20 |',
+        'UPDATE t |',
+        'INSERT INTO t |',
+      ]) {
+        expect(at(text, 'postgres').kind, text).toBe('clause');
+      }
+      expect(at('SELECT * FROM ONLY |').kind).toBe('table');
+      expect(at('DROP TABLE IF EXISTS |').kind).toBe('table');
+      expect(at('SELECT * FROM a LEFT JOIN |').kind).toBe('table');
+    });
+
     it('starts afresh after the terminator of the previous statement', () => {
       expect(at('SELECT * FROM t; |')).toMatchObject({ kind: 'any', tables: [], prefix: '' });
       expect(at('SELECT * FROM t;\nsel|')).toMatchObject({ kind: 'any', prefix: 'sel' });
@@ -203,6 +220,16 @@ describe('tableMentions', () => {
   it('reads mentions from a statement without a cursor', () => {
     expect(tableMentions('UPDATE customers SET name = 1')).toEqual([{ name: 'customers' }]);
     expect(tableMentions('INSERT INTO orders (id) VALUES (1)')).toEqual([{ name: 'orders' }]);
+  });
+
+  it('skips FROM and UPDATE that name no table (V19.1)', () => {
+    expect(tableMentions('SELECT EXTRACT(year FROM made) FROM t')).toEqual([{ name: 't' }]);
+    expect(tableMentions('SELECT 1 FROM t WHERE a IS DISTINCT FROM b')).toEqual([{ name: 't' }]);
+    expect(tableMentions('SELECT 1 FROM t FOR UPDATE SKIP LOCKED')).toEqual([{ name: 't' }]);
+    expect(tableMentions('SELECT (SELECT max(id) FROM a) FROM t')).toEqual([
+      { name: 'a' },
+      { name: 't' },
+    ]);
   });
 
   it('returns nothing when no clause names a table', () => {

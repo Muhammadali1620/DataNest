@@ -1776,6 +1776,9 @@ export const en = {
   'dialog.save': 'Save',
   'sql.label': 'SQL statement',
   'sql.placeholder': 'Type a statement and press Ctrl+Enter',
+  'sql.hint':
+    'Suggestions as in a SQL file: Ctrl+Space shows them, Enter or Tab takes one. Names may be typed in any case',
+  'sql.hints': 'Suggestions for the statement',
   'sql.reset': 'Back to the statement that was run',
   'sql.run': 'Run',
   'sql.runHint': 'Run ({0}+Enter)',

@@ -32,7 +32,7 @@ export function isEditable(box: TextBox): boolean {
 }
 
 /** Puts text where the caret is, through the editor so undo still works. */
-function insert(box: TextBox, text: string): void {
+export function insertText(box: TextBox, text: string): void {
   box.focus();
   // `insertText` keeps the browser's undo stack and fires the `input` event bindings listen to.
   if (
@@ -65,13 +65,13 @@ export function runTextAction(
       const text = selectedText(box);
       if (text !== '' && isEditable(box)) {
         io.copy(text);
-        insert(box, '');
+        insertText(box, '');
       }
       break;
     }
     case 'paste':
       if (io.clipboard !== undefined && io.clipboard !== '' && isEditable(box)) {
-        insert(box, io.clipboard);
+        insertText(box, io.clipboard);
       }
       break;
     case 'selectAll':

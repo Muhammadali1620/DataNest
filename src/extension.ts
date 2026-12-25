@@ -61,6 +61,7 @@ import { DDL_SCHEME, SqlNavigation } from './vscode/editor/navigation';
 import { ErrorDiagnostics } from './vscode/editor/error-diagnostics';
 import { createBundleFormatterLoader } from './services/sql-format';
 import { ResultsPanel, type ResultsPanelDeps } from './vscode/panels/results-panel';
+import { SqlLine } from './vscode/panels/sql-line-model';
 import { RunStatus } from './vscode/editor/run-status';
 import { TransactionModes } from './vscode/editor/transaction-modes';
 import { TransactionStatus } from './vscode/editor/transaction-status';
@@ -222,6 +223,10 @@ export async function activate(context: vscode.ExtensionContext): Promise<DataNe
     modes: transactionModes,
     logger,
   });
+  const completionEnabled = (): boolean =>
+    vscode.workspace
+      .getConfiguration(CONFIG_SECTION)
+      .get<boolean>(CONFIG_KEYS.completionEnabled, true);
   context.subscriptions.push(
     transactions,
     new RunStatus(runner),
@@ -233,10 +238,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<DataNe
         manager,
         cache,
         logger,
-        enabled: () =>
-          vscode.workspace
-            .getConfiguration(CONFIG_SECTION)
-            .get<boolean>(CONFIG_KEYS.completionEnabled, true),
+        enabled: completionEnabled,
       }),
       ...TRIGGER_CHARACTERS,
     ),
@@ -323,6 +325,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<DataNe
     logger,
   });
 
+  const sqlLine = new SqlLine({ manager, store, cache, logger, enabled: completionEnabled });
   const pageActions: PageActions = {};
   /** Shows a document's results where the setting asks (V16.2), then hands the panel on. */
   const showResults = (documentUri: string, then?: (panel: ResultsPanel) => void): void => {
@@ -348,6 +351,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<DataNe
     runSql: (request) =>
       pageActions.runSql?.(request) ??
       Promise.resolve({ ok: false, error: vscode.l10n.t('Try again in a moment') }),
+    sqlLine,
     targetOf: (uri) => tables.viewOf(uri)?.target ?? editors.bindings.get(uri),
     tableOf: (uri) => tables.viewOf(uri),
     chartResult,

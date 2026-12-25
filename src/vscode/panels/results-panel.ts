@@ -36,6 +36,7 @@ import {
 } from '../../shared/protocols/result-grid';
 import { RpcPeer } from '../../shared/rpc';
 import { replacementFor, revealColumn, type SqlTextOutcome } from '../../services/sql-text-outcome';
+import type { SqlLine, SqlLinePlace } from './sql-line-model';
 import { buildState, errorOffsetOf, followActive } from './results-state';
 import { createWebviewAppPanel, webviewTransport } from './webview-panel';
 import { formatCount } from '../../core/number-format';
@@ -75,6 +76,8 @@ export interface ResultsPanelDeps {
     sql: string;
     replace?: { resultId: string } | { all: true };
   }) => Promise<SqlTextOutcome>;
+  /** Suggestions and names in any case for the SQL line above a result (V19.1). */
+  readonly sqlLine?: Pick<SqlLine, 'hints' | 'tidy'>;
   /** The connection a document runs on: its table view's, or its editor's binding. */
   readonly targetOf?: (documentUri: string) => SessionTarget | undefined;
   /** The table a document's table view shows, if it is one. */
@@ -387,14 +390,32 @@ export class ResultsPanel implements vscode.Disposable {
     });
     this.rpc.handle('runSql', async ({ resultId, sql }) => {
       const summary = this.deps.results.get(resultId);
-      const target = summary?.origin?.target ?? this.deps.targetOf?.(this.documentUri);
-      if (summary === undefined || target === undefined || this.deps.runSql === undefined) {
+      const place = this.sqlPlace(resultId);
+      if (summary === undefined || place === undefined || this.deps.runSql === undefined) {
         return { ok: false, error: vscode.l10n.t('This result is no longer available') };
       }
       // The statement was edited on this tab, so its results take this tab's place; a table
       // view has a single result, whatever it becomes.
       const replace = replacementFor(this.deps.tableOf?.(this.documentUri) !== undefined, resultId);
-      return await this.deps.runSql({ documentUri: this.documentUri, target, sql, replace });
+      // The text that ran already, e.g. for a refresh, has its names right.
+      const text =
+        sql === summary.statement ? sql : ((await this.deps.sqlLine?.tidy(place, sql)) ?? sql);
+      return await this.deps.runSql({
+        documentUri: this.documentUri,
+        target: place.target,
+        sql: text,
+        replace,
+      });
+    });
+    this.rpc.handle('sqlHints', async ({ resultId, sql, offset }) => {
+      const place = this.sqlPlace(resultId);
+      return (
+        (place === undefined ? undefined : await this.deps.sqlLine?.hints(place, sql, offset)) ?? {
+          from: offset,
+          to: offset,
+          items: [],
+        }
+      );
     });
     this.rpc.handle('clipboardText', async () => {
       const text = await vscode.env.clipboard.readText();
@@ -621,6 +642,15 @@ export class ResultsPanel implements vscode.Disposable {
     this.activeId = state.activeId;
     state.look = readResultsLook();
     this.rpc.emit('state', state);
+  }
+
+  /** Where the SQL line of a result runs; undefined when the result or its connection is gone. */
+  private sqlPlace(resultId: string): SqlLinePlace | undefined {
+    const summary = this.deps.results.get(resultId);
+    const target = summary?.origin?.target ?? this.deps.targetOf?.(this.documentUri);
+    return summary === undefined || target === undefined
+      ? undefined
+      : { documentUri: this.documentUri, target, owner: summary.origin?.owner };
   }
 
   /** Opens the query and puts the cursor on the character the server complained about. */

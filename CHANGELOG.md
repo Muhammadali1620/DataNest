@@ -3,6 +3,18 @@
 All notable changes to this project are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versions follow [SemVer](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+
+- SQL line above a result: suggestions while you type, the same as in a SQL file: tables, columns, functions, keywords and templates. `Ctrl+Space` shows them, `Enter` or `Tab` takes one, `Ctrl+Z` takes it back.
+- SQL line above a result: table and column names may be typed in any case. `select * from users where fullname = 'Ann'` finds `"Users"` and `"fullName"` in PostgreSQL, Oracle, ClickHouse, Cassandra and InfluxDB, and tables in MySQL and MariaDB. Only a name the server would refuse is changed.
+
+### Fixed
+
+- SQL completion: after the name of a table come `WHERE`, `ORDER BY`, `LIMIT` and the other clauses; only more tables were offered there.
+- SQL completion: `CURRENT_DATE` in PostgreSQL and `SYSDATE` and `SYSTIMESTAMP` in Oracle are inserted without parentheses, which the servers refuse.
+
 ## [2.5.0] - 2026-12-24
 
 ### Added

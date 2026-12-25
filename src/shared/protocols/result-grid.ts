@@ -10,6 +10,7 @@ import { INPUT_KINDS } from '../cell-input';
 import { DATE_UNITS, FILL_PROBLEMS } from '../cell-fill';
 import { READ_ONLY_REASONS } from '../read-only-reason';
 import { TABLE_ACTIONS } from '../table-actions';
+import { MAX_HINT_SQL_CHARS, MAX_SQL_HINTS } from '../sql-hints';
 import { tableFilterSchema } from '../table-filter';
 import { defineProtocol } from '../rpc';
 import {
@@ -205,6 +206,27 @@ const editInput = union(
 );
 
 /** How a block of selected cells is filled (V12.6). */
+/** One suggestion for the SQL line (V19.1). */
+const sqlHintSchema = object({
+  kind: literal('keyword', 'table', 'view', 'column', 'function', 'snippet', 'alias', 'cte'),
+  label: string(),
+  /** The text to put in; `selectFrom` and `selectTo` are the part of it to select then. */
+  insert: string(),
+  selectFrom: optional(number({ integer: true, min: 0 })),
+  selectTo: optional(number({ integer: true, min: 0 })),
+  /** The table a column belongs to. */
+  description: optional(string()),
+  /** The type of a column, the arguments of a function. */
+  detail: optional(string()),
+});
+
+const sqlHintsSchema = object({
+  /** The part of the text a suggestion replaces. */
+  from: number({ integer: true, min: 0 }),
+  to: number({ integer: true, min: 0 }),
+  items: array(sqlHintSchema, { maxLength: MAX_SQL_HINTS }),
+});
+
 const fillSchema = union(
   object({ kind: literal('value'), input: editInput }),
   object({ kind: literal('down') }),
@@ -511,6 +533,18 @@ export const resultGridProtocol = defineProtocol({
         params: object({ resultId, sql: string({ maxLength: MAX_STATEMENT_CHARS }) }),
         result: object({ ok: boolean(), error: optional(string({ maxLength: 10_000 })) }),
       },
+      /**
+       * Page → host: what fits at the caret of the SQL line (V19.1), as in a SQL file. No
+       * items when nothing does, or when suggestions are off in the settings.
+       */
+      sqlHints: {
+        params: object({
+          resultId,
+          sql: string({ maxLength: MAX_HINT_SQL_CHARS }),
+          offset: number({ integer: true, min: 0 }),
+        }),
+        result: sqlHintsSchema,
+      },
       /** Page → host: the clipboard's text, for a paste a webview may not read itself. */
       clipboardText: {
         params: object({}),
@@ -578,6 +612,8 @@ export const resultGridProtocol = defineProtocol({
   },
 });
 
+export type SqlHints = Infer<typeof sqlHintsSchema>;
+export type SqlHint = Infer<typeof sqlHintSchema>;
 export type ResultGridProtocol = typeof resultGridProtocol;
 export type SelectionTotals = Infer<typeof totalsSchema>;
 export type ResultTab = Infer<typeof tabSchema>;

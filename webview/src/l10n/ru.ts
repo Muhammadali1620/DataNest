@@ -1778,6 +1778,9 @@ export const ru: Record<MessageKey, string> = {
   'dialog.save': 'Сохранить',
   'sql.label': 'SQL-запрос',
   'sql.placeholder': 'Введите запрос и нажмите Ctrl+Enter',
+  'sql.hint':
+    'Подсказки как в SQL-файле: Ctrl+Space показывает, Enter или Tab выбирает. Имена можно писать в любом регистре',
+  'sql.hints': 'Подсказки для запроса',
   'sql.reset': 'Вернуть выполненный запрос',
   'sql.run': 'Выполнить',
   'sql.runHint': 'Выполнить ({0}+Enter)',
